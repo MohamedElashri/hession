@@ -8,9 +8,22 @@ and the [sync protocol](sync-protocol.md) have their own references.
 
 Use Node.js 20.19+ or 22.12+ and Rust stable ≥ 1.90. Install system libraries
 with `make deps` on Debian/Ubuntu, Fedora, or Arch (uses sudo), or install Xcode
-command-line tools with `xcode-select --install` on macOS. Run `make dev`.
+command-line tools with `xcode-select --install` on macOS. Install Meson 1.3+
+and Ninja for local builds.
 
-The Makefile selects `/usr/bin/pkg-config` on Linux so GTK/WebKit are found.
+```sh
+meson setup build-meson
+meson compile -C build-meson setup
+meson compile -C build-meson
+meson test -C build-meson --print-errorlogs
+```
+
+Use `meson compile -C build-meson dev` for live reload, `frontend` to build
+only the web assets, or `bundle` to create installers. Meson puts the web
+assets in `build-meson/frontend/` and native output in
+`build-meson/cargo-target/`. Configure with `-Dbuildtype=debug` for full
+debug symbols. The Meson build and the Makefile select the system pkg-config on Linux.
+
 Set `PKG_CONFIG=/usr/bin/pkg-config` when invoking npm/Tauri directly there.
 Use `HESSION_DATA_DIR=/tmp/hession-dev make dev` for a scratch library. The GUI
 instance guard is app-wide within the login session, independent of library path;

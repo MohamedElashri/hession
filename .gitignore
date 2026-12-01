@@ -18,3 +18,5 @@ hession-relay-data/
 
 # Local Python benchmark and native-test bytecode.
 __pycache__/
+
+/build-meson/
