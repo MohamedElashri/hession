@@ -578,7 +578,6 @@ fn streamed_export_is_atomic_and_cancellation_preserves_existing_file() {
     }
     fixture.commit().unwrap();
     let target = directory.path().join("export.json");
-    std::fs::write(&target, "original").unwrap();
     let job = ExportJob::default();
     let result = save_streamed_export(
         &database,
@@ -587,6 +586,7 @@ fn streamed_export_is_atomic_and_cancellation_preserves_existing_file() {
         &job,
         |_, _, entries| {
             if entries >= 500 {
+                std::fs::write(&target, "original").unwrap();
                 job.cancelled.store(true, Ordering::SeqCst);
             }
         },
@@ -601,6 +601,7 @@ fn streamed_export_is_atomic_and_cancellation_preserves_existing_file() {
             .file_name()
             .to_string_lossy()
             .contains("-export-")));
+    std::fs::remove_file(&target).unwrap();
     let job = ExportJob::default();
     assert_eq!(
         save_streamed_export(&database, &target, &request("json"), &job, |_, _, _| {}).unwrap(),
@@ -755,6 +756,7 @@ fn offline_html_drops_partial_writes_and_never_replaces_a_destination() {
         expected_session: Some(ExportSessionIdentity {
             source_uri: "test://1".into(),
             external_id: Some("stale-native-id".into()),
+            read_token: String::new(),
         }),
         ..request("html")
     };

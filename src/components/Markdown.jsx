@@ -8,6 +8,9 @@ import HighlightedCode from './HighlightedCode.jsx';
 const standardPlugins = [remarkGfm];
 const lineBreakPlugins = [remarkGfm, remarkBreaks];
 const components = {
+  img({ alt }) {
+    return <span>{alt || "Image"}</span>;
+  },
   pre({ children }) {
     const code = Children.toArray(children)[0];
     const language = code?.props?.className?.match(/(?:^|\s)language-([^\s]+)/)?.[1];
