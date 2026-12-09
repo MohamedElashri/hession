@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.5.9] - 2026-12-09
+
+### Added
+
+- Save searches and bookmark individual messages for quick access.
+- Add session notes, link sessions to a pull request or issue, and archive and restore sessions.
+- Preview sessions with Quick Look and find other sessions on the same branch.
+- Export a transcript as a standalone HTML file for offline reading.
+
+### Fixed
+
+- Keep bookmarks attached to their messages as transcripts change, and ask readers to refresh stale search results before jumping to a message.
+- Recover private sync after re-pairing and preserve session notes when restoring synced history.
+- Capture consistent SQLite snapshots over SSH and include synced sessions in workspace ZIP exports.
+
+### Security
+
+- Redact sensitive content from sharing exports by default. Full-fidelity JSON and Markdown exports require explicit opt-in.
+- Check that the selected transcripts still match the reviewed library before bulk export.
+
 ## [0.5.8] - 2026-11-28
 
 ### Added
@@ -360,6 +380,7 @@ Initial release for macOS (universal) and Linux.
 - Light/dark themes and bundled Geist fonts.
 - Download installer with SHA-256 verification.
 
+[0.5.9]: https://github.com/MohamedElashri/hession/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/MohamedElashri/hession/compare/v0.5.7...v0.5.8
 [0.5.5]: https://github.com/MohamedElashri/hession/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/MohamedElashri/hession/compare/v0.5.3...v0.5.4
