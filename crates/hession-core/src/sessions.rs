@@ -29,7 +29,9 @@ fn get_session_metadata_projected(
         "s.id,s.agent_id,s.workspace_id,s.external_id,s.source_uri,s.source_format,
          s.source_version,s.agent_version,s.cwd,s.title,s.started_at,s.last_event_at,
          s.imported_at,s.source_size,s.source_mtime,NULL AS raw_metadata_json,
-         s.token_usage_json,s.metrics_json,s.host,s.is_subagent"
+         CASE WHEN octet_length(s.token_usage_json)<=65536 THEN s.token_usage_json END AS token_usage_json,
+         CASE WHEN octet_length(s.metrics_json)<=65536 THEN s.metrics_json END AS metrics_json,
+         s.host,s.is_subagent"
     } else {
         "s.*"
     };
@@ -132,16 +134,7 @@ fn get_session_projected(
         let scan_offset = if reverse { reverse_offset } else { *offset };
         let mut entries = query_all(
             conn,
-            &format!(
-                "SELECT e.id,e.session_id,e.ordinal,e.external_entry_id,e.parent_entry_id,
-             e.turn_id,e.occurred_at,e.kind,e.role,NULL AS search_text,
-             CASE WHEN EXISTS(SELECT 1 FROM content_part cp WHERE cp.entry_id=e.id
-                     AND ((cp.kind IN ('text','tool_result') AND octet_length(cp.text)>0)
-                         OR (cp.kind<>'text' AND octet_length(cp.data_json)>0)))
-               OR EXISTS(SELECT 1 FROM tool_invocation t WHERE t.entry_id=e.id)
-               THEN NULL ELSE e.payload_json END AS payload_json
-             FROM entry e WHERE e.session_id=? ORDER BY e.ordinal {order} LIMIT ? OFFSET ?"
-            ),
+            &format!("SELECT {READING_ENTRY_COLUMNS} FROM entry e WHERE e.session_id=? ORDER BY e.ordinal {order} LIMIT ? OFFSET ?"),
             &[
                 SqlValue::Integer(session_id),
                 SqlValue::Integer(page_size),
@@ -151,7 +144,27 @@ fn get_session_projected(
         if reverse {
             entries.reverse();
         }
-        attach_entry_details_projected(conn, entries, true)?
+        let mut allowed = Vec::new();
+        let mut remaining = READING_PAGE_BYTES;
+        let mut remaining_details = READING_MAX_DETAILS;
+        for entry in &mut entries {
+            let id = entry["id"].as_i64().ok_or("Invalid transcript entry")?;
+            let (bytes, details) = reading_entry_size(conn, session_id, id)?;
+            if bytes > remaining || details > remaining_details {
+                entry["deferred"] = json!(true);
+            } else {
+                remaining -= bytes;
+                remaining_details -= details;
+                allowed.push(entry.take());
+            }
+        }
+        let mut populated = fill_reading_entries(conn, allowed)?.into_iter();
+        for entry in &mut entries {
+            if entry.is_null() {
+                *entry = populated.next().ok_or("Missing transcript entry")?;
+            }
+        }
+        entries
     } else {
         get_entries_from_conn(conn, session_id, limit, *offset)?
     };
@@ -167,6 +180,76 @@ fn get_session_projected(
         result["entryCounts"] = counts;
     }
     Ok(result)
+}
+
+const READING_PAGE_BYTES: i64 = 6 * 1024 * 1024;
+const READING_ENTRY_BYTES: i64 = 32 * 1024 * 1024;
+const READING_MAX_DETAILS: i64 = 2_000;
+const READING_ENTRY_COLUMNS: &str =
+    "e.id,e.session_id,e.ordinal,substr(e.external_entry_id,1,4096) AS external_entry_id,
+     e.parent_entry_id,substr(e.turn_id,1,4096) AS turn_id,
+     substr(e.occurred_at,1,128) AS occurred_at,substr(e.kind,1,128) AS kind,
+     substr(e.role,1,128) AS role,NULL AS search_text,NULL AS payload_json";
+const HAS_NORMALIZED_DETAILS: &str = "EXISTS(SELECT 1 FROM content_part cp WHERE cp.entry_id=e.id
+        AND ((cp.kind IN ('text','tool_result') AND octet_length(cp.text)>0)
+             OR (cp.kind<>'text' AND octet_length(cp.data_json)>0)))
+     OR EXISTS(SELECT 1 FROM tool_invocation t WHERE t.entry_id=e.id)";
+
+fn reading_entry_size(conn: &Connection, session_id: i64, id: i64) -> Result<(i64, i64), String> {
+    // octet_length can read sizes from SQLite record headers. Avoid pulling
+    // any text into Rust before deciding which entries fit the IPC budget.
+    let mut statement = conn.prepare_cached(&format!(
+        "WITH parts AS (
+            SELECT coalesce(octet_length(kind),0)+coalesce(octet_length(text),0)+coalesce(octet_length(data_json),0) AS bytes
+            FROM content_part WHERE entry_id=?2 LIMIT 2001
+         ), tools AS (
+            SELECT coalesce(octet_length(call_id),0)+coalesce(octet_length(tool_name),0)
+             +coalesce(octet_length(command_text),0)+coalesce(octet_length(arguments_json),0)
+             +coalesce(octet_length(status),0)+coalesce(octet_length(result_text),0)
+             +coalesce(octet_length(started_at),0)+coalesce(octet_length(ended_at),0) AS bytes
+            FROM tool_invocation WHERE entry_id=?2 AND session_id=?1 LIMIT 2001
+         )
+         SELECT coalesce((SELECT SUM(bytes) FROM parts),0)+coalesce((SELECT SUM(bytes) FROM tools),0)
+              + CASE WHEN ({HAS_NORMALIZED_DETAILS}) THEN 0 ELSE coalesce(octet_length(e.payload_json),0) END,
+             (SELECT count(*) FROM parts)+(SELECT count(*) FROM tools)
+         FROM entry e WHERE e.session_id=?1 AND e.id=?2"
+    )).map_err(|error| error.to_string())?;
+    statement
+        .query_row((session_id, id), |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|error| error.to_string())
+}
+
+fn fill_reading_entries(conn: &Connection, mut entries: Vec<Value>) -> Result<Vec<Value>, String> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT CASE WHEN {HAS_NORMALIZED_DETAILS} THEN NULL ELSE e.payload_json END FROM entry e WHERE e.id=?"
+    )).map_err(|error| error.to_string())?;
+    for entry in &mut entries {
+        let id = entry["id"].as_i64().ok_or("Invalid transcript entry")?;
+        entry["payload_json"] = json!(statement
+            .query_row([id], |row| row.get::<_, Option<String>>(0))
+            .map_err(|error| error.to_string())?);
+    }
+    attach_entry_details_projected(conn, entries, true)
+}
+
+pub fn get_reading_entry(
+    conn: &Connection,
+    session_id: i64,
+    entry_id: i64,
+) -> Result<Value, String> {
+    let (bytes, details) = reading_entry_size(conn, session_id, entry_id)?;
+    if bytes > READING_ENTRY_BYTES || details > READING_MAX_DETAILS {
+        return Err("This entry is too large to open in the reader. Use a transcript export to read its contents.".into());
+    }
+    let entry = query_one(
+        conn,
+        &format!("SELECT {READING_ENTRY_COLUMNS} FROM entry e WHERE e.session_id=? AND e.id=?"),
+        &[SqlValue::Integer(session_id), SqlValue::Integer(entry_id)],
+    )?
+    .ok_or("Transcript entry not found")?;
+    fill_reading_entries(conn, vec![entry])?
+        .pop()
+        .ok_or("Transcript entry not found".into())
 }
 
 /// Load only the requested transcript page, using its entry IDs for attachments.
@@ -331,6 +414,36 @@ pub fn attach_annotations(conn: &Connection, session: &mut Value) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_pages_defer_entries_but_allow_a_scoped_read() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO agent(id,family,product) VALUES(1,'codex','Codex');
+          INSERT INTO session(id,agent_id,source_uri) VALUES(1,1,'fixture://large');
+          INSERT INTO session(id,agent_id,source_uri) VALUES(2,1,'fixture://another');
+          INSERT INTO entry(id,session_id,ordinal,kind,role) VALUES
+            (1,1,0,'message','assistant'),(2,1,1,'message','assistant');",
+        )
+        .unwrap();
+        let text = "a".repeat(4 * 1024 * 1024);
+        for id in [1, 2] {
+            conn.execute(
+                "INSERT INTO content_part(entry_id,ordinal,kind,text) VALUES(?,0,'text',?)",
+                rusqlite::params![id, text],
+            )
+            .unwrap();
+        }
+        let page = get_reading_session_from_conn(&conn, 1, 100, &mut 0).unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["entries"][1]["deferred"], true);
+        assert_eq!(
+            get_reading_entry(&conn, 1, 2).unwrap()["parts"][0]["text"],
+            text
+        );
+        assert!(get_reading_entry(&conn, 2, 2).is_err());
+    }
 
     #[test]
     fn desktop_tail_pages_keep_sparse_entry_order_without_scanning_prior_pages() {

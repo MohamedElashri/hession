@@ -504,6 +504,35 @@ fn get_session_if_changed(
     Ok(result)
 }
 
+/// Load one deferred entry from the same revision as its displayed page.
+#[tauri::command]
+pub async fn read_transcript_entry(
+    state: State<'_, AppState>,
+    session_id: i64,
+    entry_id: i64,
+    read_token: String,
+) -> Result<Value, String> {
+    let path = db_path_of(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut conn =
+            hession_core::db::open_read_only(&path).map_err(|error| error.to_string())?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        conn.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))
+            .map_err(|error| error.to_string())?;
+        let snapshot = conn.transaction().map_err(|error| error.to_string())?;
+        let matches = hession_core::session_changes::token(&snapshot, session_id)
+            .is_some_and(|token| read_token.starts_with(&format!("{token}:reading2:page:")));
+        if !matches {
+            return Err(
+                "The transcript changed. Refresh the page before opening this entry.".into(),
+            );
+        }
+        hession_core::sessions::get_reading_entry(&snapshot, session_id, entry_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Flat args `{ id, limit, page }` (all strings from the frontend). Page can be "last".
 #[tauri::command]
 pub async fn get_session(

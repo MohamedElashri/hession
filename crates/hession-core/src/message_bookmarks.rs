@@ -179,7 +179,8 @@ fn fingerprint(row: &Row<'_>, budget: &mut usize) -> rusqlite::Result<Option<Str
             digest.update(bytes);
         }
     }
-    Ok(Some(format!("{:x}", digest.finalize())))
+    let hash = format!("{:x}", digest.finalize());
+    Ok(Some(format!("v2{}", &hash[..62])))
 }
 
 fn capture(conn: &Connection, session_id: i64, entry_id: i64) -> Result<Anchor, String> {
@@ -201,6 +202,20 @@ fn capture(conn: &Connection, session_id: i64, entry_id: i64) -> Result<Anchor, 
     })
 }
 
+// Compare the complete anchor fields before accepting an ordinal hint.
+fn unique_entry(conn: &Connection, session_id: i64, entry_id: i64) -> Result<bool, String> {
+    sql(conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM entry other
+         WHERE other.session_id=?1 AND other.id<>target.id
+           AND other.external_entry_id IS target.external_entry_id
+           AND other.occurred_at IS target.occurred_at
+           AND other.kind=target.kind AND other.role IS target.role
+           AND other.search_text IS target.search_text AND other.payload_json IS target.payload_json)
+         FROM entry target WHERE target.session_id=?1 AND target.id=?2",
+        params![session_id,entry_id], |row| row.get(0),
+    ))
+}
+
 fn locate(
     conn: &Connection,
     session_id: i64,
@@ -214,7 +229,8 @@ fn locate(
     let mut rows = sql(statement.query(params![session_id, ordinal_hint]))?;
     if let Some(row) = sql(rows.next())? {
         if sql(fingerprint(row, &mut budget))?.as_deref() == Some(&anchor.hash) {
-            return Ok(Some((sql(row.get(0))?, ordinal_hint)));
+            let id = sql(row.get(0))?;
+            return Ok(unique_entry(conn, session_id, id)?.then_some((id, ordinal_hint)));
         }
     }
     // When preceding records were inserted or removed, accept a unique exact
@@ -267,12 +283,6 @@ fn existing_key(
         }),
     )?
     .collect::<rusqlite::Result<Vec<_>>>())?;
-    if let Some((key, _)) = candidates
-        .iter()
-        .find(|(_, ordinal)| *ordinal == anchor.ordinal)
-    {
-        return Ok(Some(key.clone()));
-    }
     if let [(key, old_ordinal)] = candidates.as_slice() {
         if locate(conn, session_id, *old_ordinal, anchor)?.is_some_and(|(id, _)| id == entry_id) {
             return Ok(Some(key.clone()));
@@ -287,11 +297,16 @@ pub fn inspect(
     entry_id: i64,
     read_token: Option<&str>,
 ) -> Result<EntryBookmark, String> {
-    if let Some(current) = crate::session_changes::token(conn, session_id) {
-        let expected = format!("{current}:reading2:");
-        if !read_token.is_some_and(|token| token.starts_with(&expected)) {
-            return Err(CHANGED.into());
-        }
+    let current = crate::session_changes::token(conn, session_id)
+        .as_deref()
+        .and_then(crate::session_changes::bookmark_token)
+        .ok_or(CHANGED)?;
+    if read_token
+        .and_then(crate::session_changes::bookmark_token)
+        .as_deref()
+        != Some(&current)
+    {
+        return Err(CHANGED.into());
     }
     let anchor = capture(conn, session_id, entry_id)?;
     let bookmark = existing_key(conn, session_id, entry_id, &anchor)?
@@ -323,6 +338,9 @@ pub fn save(
     let anchor = capture(conn, session_id, entry_id)?;
     if anchor.hash != expected {
         return Err(CHANGED.into());
+    }
+    if !unique_entry(conn, session_id, entry_id)? {
+        return Err("Several messages have identical recorded content, so this one cannot be bookmarked reliably.".into());
     }
     if let Some(key) = existing_key(conn, session_id, entry_id, &anchor)? {
         return edit(conn, &key, Some(label))?
@@ -379,6 +397,9 @@ pub fn resolve(conn: &Connection, key: &str) -> Result<Target, String> {
         [key], |row| Ok((row.get(0)?, Anchor { ordinal: row.get(1)?,hash:row.get(2)?,external_id:row.get(3)?,
             time:row.get(4)?,kind:row.get(5)?,role:row.get(6)? })),
     ).optional())?.ok_or("This bookmark has been removed.")?;
+    if !anchor.hash.starts_with("v2") {
+        return Err("This bookmark was saved without a unique message anchor. Open the message and bookmark it again.".into());
+    }
     let (entry_id, ordinal) = locate(conn, session_id, anchor.ordinal, &anchor)?.ok_or(MISSING)?;
     let position = sql(conn.query_row(
         "SELECT count(*) FROM entry WHERE session_id=? AND ordinal<?",
@@ -389,7 +410,9 @@ pub fn resolve(conn: &Connection, key: &str) -> Result<Target, String> {
         session_id,
         entry_id,
         position,
-        session_token: crate::session_changes::token(conn, session_id),
+        session_token: crate::session_changes::token(conn, session_id)
+            .as_deref()
+            .and_then(crate::session_changes::bookmark_token),
     })
 }
 
@@ -451,5 +474,24 @@ mod tests {
         assert_eq!(resolve(&conn, &original.key).err().unwrap(), MISSING);
         conn.execute("DELETE FROM session WHERE id=1", []).unwrap();
         assert!(list(&conn, None).unwrap().items.is_empty());
+    }
+    #[test]
+    fn a_duplicate_at_the_same_ordinal_and_unrelated_dimension_edits() {
+        let conn = library();
+        put(&conn, 3, 10, "Repeated message");
+        let read_token = format!(
+            "{}:reading2:page:1:limit:100",
+            crate::session_changes::token(&conn, 1).unwrap()
+        );
+        conn.execute(
+            "INSERT INTO workspace(path,display_name) VALUES('/other','Other')",
+            [],
+        )
+        .unwrap();
+        let fingerprint = inspect(&conn, 1, 3, Some(&read_token)).unwrap().fingerprint;
+        let bookmark = save(&conn, 1, 3, &fingerprint, "Original").unwrap();
+        put(&conn, 4, 11, "Repeated message");
+        assert!(save(&conn, 1, 3, &fingerprint, "Ambiguous").is_err());
+        assert_eq!(resolve(&conn, &bookmark.key).err().unwrap(), MISSING);
     }
 }

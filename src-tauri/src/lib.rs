@@ -203,6 +203,7 @@ pub fn run() {
             session_navigation::get_session_quick_look,
             session_navigation::get_branch_sessions,
             commands::get_session,
+            commands::read_transcript_entry,
             commands::update_session_annotations,
             session_review::get_session_review,
             session_review::edit_session_review,
