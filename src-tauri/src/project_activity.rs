@@ -64,10 +64,12 @@ fn bounded_response<T: Serialize>(value: T) -> Result<T, String> {
     }
     Ok(value)
 }
+type EntryNavigation = (BTreeMap<i64, i64>, BTreeMap<i64, Option<String>>);
+
 fn positions_of(
     conn: &Connection,
     sources: impl Iterator<Item = projects::SourceReference>,
-) -> Result<(BTreeMap<i64, i64>, BTreeMap<i64, Option<String>>), String> {
+) -> Result<EntryNavigation, String> {
     let mut positions = BTreeMap::new();
     let mut tokens = BTreeMap::new();
     let mut revisions = BTreeMap::new();
