@@ -46,7 +46,7 @@ fn open_db(db_path: &Path) -> Result<Connection, String> {
     db::open_db(db_path).map_err(|e| e.to_string())
 }
 
-use hession_core::sessions::{attach_annotations, get_session_metadata};
+use hession_core::sessions::attach_annotations;
 #[cfg(test)]
 use hession_core::sessions::{get_entries_from_conn, get_session_from_conn};
 use hession_core::sql::{query_all, query_one};

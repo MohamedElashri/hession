@@ -1609,7 +1609,10 @@ fn apply_chunk(
         )?;
         drop(rows);
         drop(statement);
-        remove_assembly(conn, &config.vault_id, snapshot, writer)?;
+        sql(conn.execute(
+            "DELETE FROM replication_chunk WHERE vault_id=?1 AND snapshot_id=?2",
+            params![config.vault_id, snapshot],
+        ))?;
     }
     Ok(())
 }
@@ -1928,6 +1931,7 @@ fn transfer(path: &Path, config: &Config, secrets: &Secrets) -> Result<(), Strin
     // Find an authenticated record before permitting uploads to an existing
     // vault. A damaged earlier record cannot hide a valid later one.
     let mut probe_cursor = 0;
+    let mut saw_supported_record = false;
     'probe: loop {
         check_cancel(path)?;
         hession_core::indexing::check_epoch(&conn, expected_epoch)?;
@@ -1954,6 +1958,7 @@ fn transfer(path: &Path, config: &Config, secrets: &Secrets) -> Result<(), Strin
             if record.key_epoch != hession_sync::PROTOCOL_VERSION {
                 continue; // Old relays could retain envelopes unsupported by protocol v1.
             }
+            saw_supported_record = true;
             let portable = RelayRecord {
                 id: record.id,
                 device_id: record.device_id,
@@ -1966,6 +1971,9 @@ fn transfer(path: &Path, config: &Config, secrets: &Secrets) -> Result<(), Strin
             }
         }
         if !feed.has_more {
+            if !saw_supported_record {
+                break;
+            }
             return Err("Encrypted record authentication failed for this vault.".into());
         }
         probe_cursor = feed.cursor;

@@ -624,13 +624,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       target.scrollIntoView({block:'center'});
     }
   },[detail,detailLoading,searchTarget,searchSnapshotMatches,transcriptView]);
-  const openSearchEntry=entry=>{
-    if(entry.sessionToken===null){setNotice('Refresh the results before opening this message.');return;}
-    pageScroll.current=null;
-    setEntryFilter('all');setTranscriptView('log');setSearchTarget({entryId:entry.id,sessionToken:entry.sessionToken});
-    setCollapsedEntries(previous=>{const next=new Set(previous);next.delete(entry.id);return next;});
-    setDetailPage(Math.floor(entry.position/DETAIL_PAGE_SIZE)+1);
-  };
+  const openSearchEntry=entry=>openSessionSource(selected,{entryId:entry.id,position:entry.position,sessionToken:entry.sessionToken});
   // Shared with search and project/file sources: positions are row offsets, not ordinals.
   const openSessionSource=(sessionId,source)=>{
     selectSession(sessionId);
