@@ -185,6 +185,7 @@ export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onH
         <button type="button" className="btn" disabled={!!busy} onClick={() => copy(pairing.invitation)}><Copy size={14}/>Copy invitation</button>
       </>}
     </>}
+    {settings?.rejectedRecords > 0 && <p className="data-status" role="status">Skipped {settings.rejectedRecords} damaged sync {settings.rejectedRecords === 1 ? 'record' : 'records'}. Other history can still sync.</p>}
     {busy && <p className="data-status" role="status"><LoaderCircle className="spin" size={14}/>{busy === 'sync' ? `Syncing · ${settings?.status?.phase || 'connecting'} · ${settings?.status?.uploaded || 0} uploaded · ${settings?.status?.downloaded || 0} downloaded` : 'Working…'}</p>}
     {error && <p className="data-warning" role="alert">{error}</p>}
     {message && <p className="data-success" role="status">{message}</p>}
