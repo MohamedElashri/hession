@@ -728,6 +728,12 @@ fn init_schema_unlocked(conn: &Connection) -> Result<()> {
             conn.execute("UPDATE application_schema SET version=9 WHERE id=1", [])
                 .map_err(|error| sqlite_err("record synced workspace schema", error))?;
         }
+        if version < 10 {
+            crate::message_bookmarks::migrate_lookup(conn)
+                .map_err(|error| sqlite_err("index message bookmark lookups", error))?;
+            conn.execute("UPDATE application_schema SET version=10 WHERE id=1", [])
+                .map_err(|error| sqlite_err("record bookmark lookup schema", error))?;
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -741,7 +747,7 @@ fn init_schema_unlocked(conn: &Connection) -> Result<()> {
 }
 
 /// Application schema version; deliberately independent of backup user_version.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     let present: bool = conn.query_row(

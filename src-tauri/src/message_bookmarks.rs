@@ -17,6 +17,10 @@ async fn in_snapshot<T: Send + 'static>(
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut connection = db::open_db(&path).map_err(|error| error.to_string())?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        connection
+            .progress_handler(10_000, Some(move || std::time::Instant::now() >= deadline))
+            .map_err(|error| error.to_string())?;
         let _writer = write
             .then(|| db::user_write(&connection))
             .transpose()

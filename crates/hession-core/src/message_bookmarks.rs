@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 const PAGE_SIZE: usize = 40;
 const HASH_BUDGET: usize = 32 * 1024 * 1024;
-const MAX_CANDIDATES: usize = 64;
+const MAX_CANDIDATES: usize = 100_000;
 const CHANGED: &str = "This message changed. Reopen it and try again.";
 const MISSING: &str = "The original message could not be located in the current transcript.";
 const ENTRY_COLUMNS: &str =
@@ -29,6 +29,12 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         );
         CREATE INDEX IF NOT EXISTS message_bookmark_recent_idx ON message_bookmark(created_at DESC,bookmark_key DESC);",
     )
+}
+
+pub(crate) fn migrate_lookup(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS entry_bookmark_lengths_idx ON entry(
+        session_id,coalesce(octet_length(search_text),0),coalesce(octet_length(payload_json),0),ordinal
+    )")
 }
 
 #[derive(Serialize)]
@@ -79,6 +85,7 @@ pub struct Target {
 struct Anchor {
     ordinal: i64,
     hash: String,
+    legacy_hash: Option<String>,
     external_id: Option<String>,
     time: Option<String>,
     kind: String,
@@ -152,7 +159,8 @@ pub fn list(conn: &Connection, cursor: Option<Cursor>) -> Result<BookmarkPage, S
 
 // Hash each complete, length-delimited field. A late tool invocation result
 // lives in a separate row and does not change the underlying call's anchor.
-fn fingerprint(row: &Row<'_>, budget: &mut usize) -> rusqlite::Result<Option<String>> {
+fn fingerprint(row: &Row<'_>, budget: &mut usize) -> rusqlite::Result<Option<(String, String)>> {
+    let mut lengths = [0; 2];
     let mut digest = Sha256::new();
     digest.update(b"hession-message-bookmark-v1\0");
     for index in 2..8 {
@@ -170,6 +178,9 @@ fn fingerprint(row: &Row<'_>, budget: &mut usize) -> rusqlite::Result<Option<Str
                     )
                 })?
                 .as_bytes();
+            if index >= 6 {
+                lengths[index - 6] = bytes.len();
+            }
             let Some(remaining) = budget.checked_sub(bytes.len()) else {
                 return Ok(None);
             };
@@ -180,7 +191,10 @@ fn fingerprint(row: &Row<'_>, budget: &mut usize) -> rusqlite::Result<Option<Str
         }
     }
     let hash = format!("{:x}", digest.finalize());
-    Ok(Some(format!("v2{}", &hash[..62])))
+    Ok(Some((
+        format!("v3{:07x}{:07x}{}", lengths[0], lengths[1], &hash[..48]),
+        format!("v2{}", &hash[..62]),
+    )))
 }
 
 fn capture(conn: &Connection, session_id: i64, entry_id: i64) -> Result<Anchor, String> {
@@ -190,11 +204,12 @@ fn capture(conn: &Connection, session_id: i64, entry_id: i64) -> Result<Anchor, 
     let mut rows = sql(statement.query(params![entry_id, session_id]))?;
     let row = sql(rows.next())?.ok_or(CHANGED)?;
     let mut budget = HASH_BUDGET;
-    let hash =
+    let (hash, legacy_hash) =
         sql(fingerprint(row, &mut budget))?.ok_or("This message is too large to bookmark.")?;
     Ok(Anchor {
         ordinal: sql(row.get(1))?,
         hash,
+        legacy_hash: Some(legacy_hash),
         external_id: sql(row.get(2))?,
         time: sql(row.get(3))?,
         kind: sql(row.get(4))?,
@@ -228,26 +243,49 @@ fn locate(
     )))?;
     let mut rows = sql(statement.query(params![session_id, ordinal_hint]))?;
     if let Some(row) = sql(rows.next())? {
-        if sql(fingerprint(row, &mut budget))?.as_deref() == Some(&anchor.hash) {
+        if sql(fingerprint(row, &mut budget))?
+            .is_some_and(|(current, legacy)| current == anchor.hash || legacy == anchor.hash)
+        {
             let id = sql(row.get(0))?;
             return Ok(unique_entry(conn, session_id, id)?.then_some((id, ordinal_hint)));
         }
     }
     // When preceding records were inserted or removed, accept a unique exact
-    // match within this session. Ambiguous or oversized fallbacks fail closed.
+    // match within this session. Bound bytes as well as rows and allow ordinary
+    // long runs of timestamp-free messages to participate in the lookup.
+    // The fingerprint embeds both cell lengths to avoid reading and hashing
+    // unrelated bodies. Legacy anchors still use the bounded scan.
+    let length_filter = anchor.hash.strip_prefix("v3").and_then(|encoded| {
+        let search = i64::from_str_radix(encoded.get(..7)?, 16).ok()?;
+        let payload = i64::from_str_radix(encoded.get(7..14)?, 16).ok()?;
+        Some((search, payload))
+    });
+    let lengths = if length_filter.is_some() {
+        " AND coalesce(octet_length(search_text),0)=?8 AND coalesce(octet_length(payload_json),0)=?9"
+    } else {
+        ""
+    };
     let mut statement = sql(conn.prepare(&format!(
-        "SELECT {ENTRY_COLUMNS} FROM entry WHERE session_id=? AND ordinal<>? AND external_entry_id IS ?
-         AND occurred_at IS ? AND kind=? AND role IS ? ORDER BY ordinal LIMIT ?"
+        "SELECT {ENTRY_COLUMNS} FROM entry WHERE session_id=?1 AND ordinal<>?2 AND external_entry_id IS ?3
+         AND occurred_at IS ?4 AND kind=?5 AND role IS ?6{lengths} ORDER BY ordinal LIMIT ?7"
     )))?;
-    let mut rows = sql(statement.query(params![
-        session_id,
-        ordinal_hint,
-        anchor.external_id,
-        anchor.time,
-        anchor.kind,
-        anchor.role,
-        MAX_CANDIDATES as i64 + 1
-    ]))?;
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![
+        &session_id,
+        &ordinal_hint,
+        &anchor.external_id,
+        &anchor.time,
+        &anchor.kind,
+        &anchor.role,
+    ];
+    let limit = MAX_CANDIDATES as i64 + 1;
+    values.push(&limit);
+    if let Some((ref search, ref payload)) = length_filter {
+        values.extend([
+            search as &dyn rusqlite::ToSql,
+            payload as &dyn rusqlite::ToSql,
+        ]);
+    }
+    let mut rows = sql(statement.query(rusqlite::params_from_iter(values)))?;
     let mut found = None;
     let mut count = 0;
     while let Some(row) = sql(rows.next())? {
@@ -255,10 +293,10 @@ fn locate(
         if count > MAX_CANDIDATES {
             return Ok(None);
         }
-        let Some(hash) = sql(fingerprint(row, &mut budget))? else {
+        let Some((current, legacy)) = sql(fingerprint(row, &mut budget))? else {
             return Ok(None);
         };
-        if hash == anchor.hash {
+        if current == anchor.hash || legacy == anchor.hash {
             if found.is_some() {
                 return Ok(None);
             }
@@ -275,13 +313,12 @@ fn existing_key(
     anchor: &Anchor,
 ) -> Result<Option<String>, String> {
     let mut statement = sql(conn.prepare(
-        "SELECT bookmark_key,ordinal FROM message_bookmark WHERE session_id=? AND fingerprint=? ORDER BY ordinal"
+        "SELECT bookmark_key,ordinal FROM message_bookmark WHERE session_id=? AND fingerprint IN (?,?) ORDER BY ordinal"
     ))?;
-    let candidates = sql(sql(
-        statement.query_map(params![session_id, anchor.hash], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        }),
-    )?
+    let candidates = sql(sql(statement.query_map(
+        params![session_id, anchor.hash, anchor.legacy_hash],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    ))?
     .collect::<rusqlite::Result<Vec<_>>>())?;
     if let [(key, old_ordinal)] = candidates.as_slice() {
         if locate(conn, session_id, *old_ordinal, anchor)?.is_some_and(|(id, _)| id == entry_id) {
@@ -394,10 +431,10 @@ pub fn resolve(conn: &Connection, key: &str) -> Result<Target, String> {
     }
     let (session_id, anchor) = sql(conn.query_row(
         "SELECT session_id,ordinal,fingerprint,external_entry_id,occurred_at,kind,role FROM message_bookmark WHERE bookmark_key=?",
-        [key], |row| Ok((row.get(0)?, Anchor { ordinal: row.get(1)?,hash:row.get(2)?,external_id:row.get(3)?,
+        [key], |row| Ok((row.get(0)?, Anchor { ordinal: row.get(1)?,hash:row.get(2)?,legacy_hash:None,external_id:row.get(3)?,
             time:row.get(4)?,kind:row.get(5)?,role:row.get(6)? })),
     ).optional())?.ok_or("This bookmark has been removed.")?;
-    if !anchor.hash.starts_with("v2") {
+    if !anchor.hash.starts_with("v2") && !anchor.hash.starts_with("v3") {
         return Err("This bookmark was saved without a unique message anchor. Open the message and bookmark it again.".into());
     }
     let (entry_id, ordinal) = locate(conn, session_id, anchor.ordinal, &anchor)?.ok_or(MISSING)?;

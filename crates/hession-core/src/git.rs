@@ -616,7 +616,12 @@ fn review_checkout(
                         None
                     }
                 }
-                Ok(meta) if meta.is_dir() => Some(expected.to_owned()),
+                Ok(meta) if meta.is_dir() => {
+                    if path.read_dir()?.next().transpose()?.is_some() {
+                        return Err(GitError::Unavailable);
+                    }
+                    Some(expected.to_owned())
+                }
                 Ok(_) => None,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error.into()),

@@ -109,7 +109,7 @@ fn preview_text(
             }
         }
         let text = if role == "user" {
-            hession_core::prompt_projection::user_text(&raw)
+            hession_core::prompt_projection::user_text_prefix(&raw, truncated)
         } else {
             raw
         };

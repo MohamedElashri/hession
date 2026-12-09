@@ -154,7 +154,12 @@ fn load_source(conn: &Connection, id: i64) -> Result<Source, String> {
 /// Only explicit text content crosses harness boundaries. In particular,
 /// search_text can include thinking text and must not be used when structured
 /// content parts are present. Raw event payloads never enter a package.
-fn message_text(conn: &Connection, id: i64, fallback: &str) -> Result<(String, bool), String> {
+fn message_text(
+    conn: &Connection,
+    id: i64,
+    fallback: &str,
+    user: bool,
+) -> Result<(String, bool), String> {
     let parts: i64 = conn
         .query_row(
             "SELECT count(*) FROM content_part WHERE entry_id=?",
@@ -163,7 +168,10 @@ fn message_text(conn: &Connection, id: i64, fallback: &str) -> Result<(String, b
         )
         .map_err(err)?;
     if parts == 0 {
-        return Ok(clipped(fallback, MAX_ENTRY_CHARS));
+        return Ok(clipped(
+            &hession_core::prompt_projection::user_text(fallback),
+            MAX_ENTRY_CHARS,
+        ));
     }
     let mut statement = conn.prepare("SELECT substr(text,1,6001) FROM content_part WHERE entry_id=? AND kind='text' AND text IS NOT NULL ORDER BY ordinal LIMIT 65").map_err(err)?;
     let mut text = String::new();
@@ -183,6 +191,9 @@ fn message_text(conn: &Connection, id: i64, fallback: &str) -> Result<(String, b
         if text.chars().count() > MAX_ENTRY_CHARS {
             break;
         }
+    }
+    if user {
+        text = hession_core::prompt_projection::user_text_prefix(&text, truncated);
     }
     let (text, cut) = clipped(&text, MAX_ENTRY_CHARS);
     Ok((text, truncated || cut))
@@ -244,7 +255,7 @@ fn package(
         } else {
             ""
         };
-        let (text, cut) = message_text(conn, *id, fallback)?;
+        let (text, cut) = message_text(conn, *id, fallback, role == "user")?;
         if text.trim().is_empty() {
             continue;
         }
@@ -282,6 +293,7 @@ fn package(
                 conn,
                 row.get(0).map_err(err)?,
                 fallback.as_deref().unwrap_or_default(),
+                true,
             )?;
             if !text.trim().is_empty() {
                 latest_user = Some(text);
