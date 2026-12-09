@@ -255,6 +255,19 @@ def main():
         second(primary)
         assert source.read_bytes() == original, 'Native source was changed'
         with sqlite3.connect((Path(env['HESSION_DATA_DIR']) / 'sessions.sqlite').as_uri() + '?mode=ro', uri=True) as database:
+            try:
+                database.execute("SELECT octet_length('')").fetchone()
+            except sqlite3.OperationalError as error:
+                if 'no such function: octet_length' not in str(error):
+                    raise
+                # The app bundles SQLite. Older system builds need the UTF-8
+                # byte-length function to verify the bookmark expression index.
+                def octet_length(value):
+                    if value is None or isinstance(value, bytes):
+                        return None if value is None else len(value)
+                    return len(str(value).encode('utf-8'))
+
+                database.create_function('octet_length', 1, octet_length, deterministic=True)
             assert database.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
             assert database.execute('SELECT count(*) FROM session').fetchone()[0] == 1
         if desktop and shutil.which('import'):
