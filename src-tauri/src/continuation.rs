@@ -11,6 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -88,35 +89,12 @@ fn clipped(text: &str, max: usize) -> (String, bool) {
     (value, cut)
 }
 
-fn git(cwd: &Path, args: &[&str], deadline: Instant) -> Option<String> {
-    // Read-only Git operations, no user-supplied flags or shell evaluation.
-    let mut command = Command::new("git");
-    command
-        .args(["--no-optional-locks", "-C"])
-        .arg(cwd)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    let timeout = deadline.checked_duration_since(Instant::now())?;
-    let output = resume::bounded_output(command, timeout, 256_000).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout)
-        .ok()
-        .map(|s| s.trim_end_matches('\n').to_owned())
-}
-
 fn workspace(path: &str) -> Result<Workspace, String> {
-    inspect_workspace(path, Instant::now() + Duration::from_secs(5), &mut 0)
+    inspect_workspace(path, Instant::now() + Duration::from_secs(5))
 }
 
-fn inspect_workspace(
-    path: &str,
-    deadline: Instant,
-    repositories: &mut usize,
-) -> Result<Workspace, String> {
-    *repositories += 1;
-    if path.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+fn inspect_workspace(path: &str, deadline: Instant) -> Result<Workspace, String> {
+    if path.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
         return Err("Workspace path contains invalid characters.".into());
     }
     let path = Path::new(path);
@@ -126,92 +104,31 @@ fn inspect_workspace(
     } else {
         path.into()
     };
-    let repository_root = exists
-        .then(|| git(&canonical, &["rev-parse", "--show-toplevel"], deadline))
-        .flatten();
-    let branch = repository_root.as_ref().and_then(|_| {
-        git(
-            &canonical,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-            deadline,
-        )
-    });
-    let commit = repository_root
+    let review = if exists {
+        hession_core::git::review_worktree(&canonical, deadline)
+    } else {
+        Ok(None)
+    };
+    let (review, status_known) = match review {
+        Ok(review) => (review, Instant::now() < deadline),
+        Err(_) => (None, false),
+    };
+    let status = review
         .as_ref()
-        .and_then(|_| git(&canonical, &["rev-parse", "HEAD"], deadline));
-    let status = repository_root.as_ref().and_then(|_| {
-        git(
-            &canonical,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--ignore-submodules=none",
-            ],
-            deadline,
-        )
-    });
-    let mut status_known =
-        (repository_root.is_none() || status.is_some()) && Instant::now() < deadline;
-    let status = status.unwrap_or_default();
-    let mut fingerprint = DefaultHasher::new();
-    status.hash(&mut fingerprint);
-    // Detect further edits to files already marked dirty, including untracked
-    // files. Git status alone does not change when such a file is edited again.
-    for record in status.split('\0').filter(|s| !s.is_empty()) {
-        if Instant::now() >= deadline {
-            status_known = false;
-            break;
-        }
-        let candidate = if record.as_bytes().get(2) == Some(&b' ') {
-            &record[3..]
-        } else {
-            record
-        };
-        candidate.hash(&mut fingerprint);
-        let root = repository_root
-            .as_deref()
-            .map(Path::new)
-            .unwrap_or(&canonical);
-        let file = root.join(candidate);
-        if let Ok(metadata) = fs::symlink_metadata(&file) {
-            metadata.len().hash(&mut fingerprint);
-            metadata.modified().ok().hash(&mut fingerprint);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                metadata.ino().hash(&mut fingerprint);
-                metadata.ctime().hash(&mut fingerprint);
-                metadata.ctime_nsec().hash(&mut fingerprint);
-            }
-            // A submodule's directory metadata does not change when an already
-            // dirty file inside it is edited. Inspect its own Git state, sharing
-            // the parent's deadline and a repository budget to bound recursion.
-            if metadata.is_dir() && file.join(".git").exists() {
-                if *repositories >= 32 {
-                    status_known = false;
-                } else {
-                    let nested =
-                        inspect_workspace(&file.to_string_lossy(), deadline, repositories)?;
-                    nested.commit.hash(&mut fingerprint);
-                    nested.branch.hash(&mut fingerprint);
-                    nested.state_fingerprint.hash(&mut fingerprint);
-                    status_known &= nested.status_known && nested.repository_root.is_some();
-                }
-            }
-        }
-    }
+        .map(|value| value.status.as_str())
+        .unwrap_or_default();
     Ok(Workspace {
         path: canonical.to_string_lossy().into_owned(),
         exists,
-        repository_root,
-        branch,
-        commit,
+        repository_root: review
+            .as_ref()
+            .map(|value| value.root.to_string_lossy().into_owned()),
+        branch: review.as_ref().and_then(|value| value.branch.clone()),
+        commit: review.as_ref().and_then(|value| value.head.clone()),
         dirty: !status.is_empty(),
-        status: clipped(&status.replace('\0', "\n"), 8_000).0,
+        status: clipped(status, 8_000).0,
         status_known,
-        state_fingerprint: format!("{:016x}", fingerprint.finish()),
+        state_fingerprint: review.map(|value| value.fingerprint).unwrap_or_default(),
     })
 }
 
@@ -1320,6 +1237,43 @@ mod tests {
     }
 
     #[test]
+    fn workspace_review_does_not_require_repository_configured_helpers() {
+        let root = tempfile::tempdir().unwrap();
+        test_git(root.path(), &["init", "--quiet"]);
+        std::fs::write(root.path().join("tracked.txt"), "reviewed bytes").unwrap();
+        test_git(root.path(), &["add", "tracked.txt"]);
+        test_git(root.path(), &["commit", "-m", "fixture"]);
+        std::fs::write(
+            root.path().join(".gitattributes"),
+            "*.txt filter=review-fixture",
+        )
+        .unwrap();
+        test_git(
+            root.path(),
+            &[
+                "config",
+                "filter.review-fixture.clean",
+                "/nonexistent/hession-review-test",
+            ],
+        );
+        test_git(
+            root.path(),
+            &["config", "filter.review-fixture.required", "true"],
+        );
+        test_git(
+            root.path(),
+            &[
+                "config",
+                "core.fsmonitor",
+                "/nonexistent/hession-review-test",
+            ],
+        );
+        let worktree = workspace(root.path().to_str().unwrap()).unwrap();
+        assert!(worktree.status_known);
+        assert!(!worktree.status.contains("tracked.txt"));
+    }
+
+    #[test]
     fn workspace_detects_repeated_edits_inside_dirty_submodules_despite_ignore_config() {
         let root = tempfile::tempdir().unwrap();
         test_git(root.path(), &["init", "--quiet"]);
@@ -1349,12 +1303,7 @@ mod tests {
             before.state_fingerprint, after.state_fingerprint,
             "another edit inside an already dirty submodule must invalidate review"
         );
-        let limited = inspect_workspace(
-            root.path().to_str().unwrap(),
-            Instant::now() + Duration::from_secs(5),
-            &mut 32,
-        )
-        .unwrap();
+        let limited = inspect_workspace(root.path().to_str().unwrap(), Instant::now()).unwrap();
         assert!(
             !limited.status_known,
             "an exhausted submodule budget must block launch"
@@ -1384,8 +1333,7 @@ mod tests {
         let after = workspace(root.path().to_str().unwrap()).unwrap();
         assert!(after.status_known && after.dirty);
         assert!(after.status.contains("visible.txt"));
-        let expired =
-            inspect_workspace(root.path().to_str().unwrap(), Instant::now(), &mut 0).unwrap();
+        let expired = inspect_workspace(root.path().to_str().unwrap(), Instant::now()).unwrap();
         assert!(
             !expired.status_known,
             "an expired inspection must not look like a plain folder"
