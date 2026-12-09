@@ -1426,6 +1426,7 @@ struct ExportRequest {
 pub struct ExportSessionIdentity {
     source_uri: String,
     external_id: Option<String>,
+    read_token: String,
 }
 
 struct ExportOutput<'a, W> {
@@ -1490,12 +1491,8 @@ fn write_export(
     if !["session", "library", "filtered"].contains(&request.scope.as_str()) {
         return Err("Invalid export scope".into());
     }
-    if request.format == "html" {
-        if request.scope != "session" {
-            return Err("Offline HTML is available for a single selected session".into());
-        }
+    if request.scope == "session" {
         let session = request.session_id.ok_or("Select a session to export")?;
-        job.check()?;
         if let Some(expected) = &request.expected_session {
             let same_source: bool = conn
                 .query_row(
@@ -1504,10 +1501,23 @@ fn write_export(
                     |row| row.get(0),
                 )
                 .map_err(|error| error.to_string())?;
-            if !same_source {
+            let token = hession_core::session_changes::token(conn, session);
+            let same_revision = token.is_some_and(|token| {
+                expected
+                    .read_token
+                    .starts_with(&format!("{token}:reading2:page:"))
+            });
+            if !same_source || !same_revision {
                 return Err("The selected session changed. Reopen it before exporting.".into());
             }
         }
+    }
+    if request.format == "html" {
+        if request.scope != "session" {
+            return Err("Offline HTML is available for a single selected session".into());
+        }
+        let session = request.session_id.ok_or("Select a session to export")?;
+        job.check()?;
         progress(0, 1, 0);
         let mut scanned = 0;
         hession_core::project_export::write_session_html(
@@ -1642,9 +1652,9 @@ fn save_streamed_export(
         }) {
             return Err("Choose an export filename ending in .html".into());
         }
-        if std::fs::symlink_metadata(target).is_ok() {
-            return Err("The export file already exists. Choose a new filename.".into());
-        }
+    }
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Err("The export file already exists. Choose a new filename.".into());
     }
     let database = std::fs::canonicalize(database).map_err(|e| e.to_string())?;
     let candidate = if target.exists() {
@@ -1693,19 +1703,13 @@ fn save_streamed_export(
         .lock()
         .map_err(|_| "Could not access export state")?;
     job.check()?;
-    if request.format == "html" {
-        temporary.persist_noclobber(target).map_err(|e| {
-            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-                "The export file already exists. Choose a new filename.".into()
-            } else {
-                format!("Could not save export: {e}")
-            }
-        })?;
-    } else {
-        temporary
-            .persist(target)
-            .map_err(|e| format!("Could not save export: {e}"))?;
-    }
+    temporary.persist_noclobber(target).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            "The export file already exists. Choose a new filename.".into()
+        } else {
+            format!("Could not save export: {e}")
+        }
+    })?;
     *saved = true;
     Ok(count)
 }
@@ -1728,6 +1732,9 @@ pub async fn export_sessions(
 ) -> Result<Value, String> {
     let database = db_path_of(&state)?;
     let job = export_job(&exports, &job_id)?;
+    if scope == "session" && expected_session.is_none() {
+        return Err("Reopen the selected session before exporting.".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let request = ExportRequest {
             scope,

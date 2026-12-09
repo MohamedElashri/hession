@@ -179,8 +179,9 @@ def seed(root, env):
             "content": [{"type": "input_text" if role == "user" else "output_text", "text": content}]})
 
     records = [codex_line(0, "session_meta", {"id": "session-feature-codex", "cwd": str(worktree), "gitBranch": branch}),
-               message(1, "user", "Native fixture Codex long history")]
-    records += [message(i, "assistant", f"Synthetic transcript record {i}") for i in range(2, 128)]
+               message(1, "user", "Native fixture Codex long history"),
+               message(2, "assistant", "![Transcript image](https://example.invalid/transcript.png)\n\nAuthorization: Basic synthetic-private-value")]
+    records += [message(i, "assistant", f"Synthetic transcript record {i}") for i in range(3, 128)]
     records += [codex_line(130, "response_item", {"type": "function_call", "name": "Bash",
         "arguments": '{"command":"synthetic command marker"}', "call_id": "call-smoke"}),
         codex_line(131, "response_item", {"type": "function_call_output", "call_id": "call-smoke", "output": "synthetic tool output marker"}),
@@ -205,13 +206,15 @@ def write_history(path, records):
     path.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
-def native_export(desktop, session, path, tools, *, expect_error=False):
-    source = desktop.invoke("get_session", {"id": str(session), "limit": "1"})["session"]["source_uri"]
+def native_export(desktop, session, path, tools, *, expect_error=False, snapshot=None):
+    snapshot = snapshot or desktop.invoke("get_session", {"id": str(session), "limit": "1"})
+    source = snapshot["session"]
     job = str(uuid4())
     desktop.invoke("begin_export", {"jobId": job})
     try:
         return desktop.invoke("export_sessions", {"jobId": job, "path": str(path), "format": "html",
-            "scope": "session", "id": session, "includeStats": False, "includeToolBodies": tools, "expectedSourceUri": source,
+            "scope": "session", "id": session, "includeStats": False, "includeToolBodies": tools, "expectedSession": {
+                "sourceUri": source["source_uri"], "externalId": source.get("external_id"), "readToken": snapshot["readToken"]},
             "filters": {}}, expect_error=expect_error)
     finally:
         desktop.invoke("finish_export", {"jobId": job})
@@ -219,6 +222,9 @@ def native_export(desktop, session, path, tools, *, expect_error=False):
 
 def check_desktop(desktop, root, codex_id):
     desktop.text("Native fixture Codex long history", timeout=45)
+    desktop.click("Native fixture Codex long history", '[data-session-list] .session-card')
+    desktop.text("Transcript image", ".transcript-scroll")
+    assert not desktop.run("return !!document.querySelector('.transcript-scroll img');")
     card = desktop.find('[data-session-list] .session-card', "Native fixture Claude matching branch")
     # WebDriver sends the actual key, including native dialog Escape.
     desktop.keys(card, "\ue00d")
@@ -266,10 +272,12 @@ def check_desktop(desktop, root, codex_id):
     desktop.text("Work link added.")
     desktop.click("Find sessions linked to https://github.com/hession/smoke/pull/42")
     desktop.text("Native fixture Codex long history", ".developer-search-results")
+    assert not desktop.run("return !!document.querySelector('.detail-title-row h2');")
     assert "Native fixture Claude matching branch" not in desktop.run("return document.querySelector('.session-column').innerText;")
     desktop.click("Clear search")
     desktop.click("Session visibility", ".toolbar button")
     desktop.click("Active sessions", ".filter-menu-item")
+    desktop.click("Native fixture Codex long history", '[data-session-list] .session-card')
     desktop.click("Archive session")
     desktop.text("Session archived.")
     wait_for(lambda: desktop.find('[data-session-list] .session-card', "Native fixture Codex long history", optional=True) is None,
@@ -309,8 +317,10 @@ def check_desktop(desktop, root, codex_id):
     native_export(desktop, codex_id, with_tools, True)
     markup = private.read_text()
     assert "&lt;script&gt;" in markup and "<script" not in markup and "🦀" in markup
+    assert "synthetic-private-value" not in markup
     assert "synthetic tool output marker" not in markup and "Keep this human note private" not in markup
     assert "synthetic tool output marker" in with_tools.read_text()
+    assert "synthetic command marker" in with_tools.read_text()
     assert "<details" in with_tools.read_text()
     native_export(desktop, codex_id, private, True, expect_error=True)
     assert private.read_text() == markup

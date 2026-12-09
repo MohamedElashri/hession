@@ -481,6 +481,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     if(developerSearchActive&&exportScope==='filtered'){setExportError('Switch to Legacy search for filtered transcript exports, or choose the selected session or whole library.');return;}
     const exportSession=exportScope==='session'?detail?.session:null;
     if(exportScope==='session'&&(!exportSession||isDetailLoading)){setExportError('Select a session to export.');return;}
+    const expectedSession=exportSession?{sourceUri:exportSession.source_uri,externalId:exportSession.external_id??null,readToken:detail.readToken}:null;
     const job={id:crypto.randomUUID(),cancelled:false};
     exportJobRef.current=job;
     setExportBusy(true);setExportStopping(false);setExportStopped(false);setExportError('');setExportProgress({phase:'Preparing export',done:0,total:0});
@@ -500,7 +501,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       const result=await api('export_sessions',{
         jobId:job.id,path,format:exportFormat,scope:exportScope,id:exportSession?.id??null,
         includeStats:exportFormat!=='html'&&includeStats,includeToolBodies:exportFormat==='html'&&includeExportTools,
-        expectedSession:exportFormat==='html'&&exportSession?.source_uri?{sourceUri:exportSession.source_uri,externalId:exportSession.external_id??null}:null,
+        expectedSession,
         filters:{includeSubagents,q:query,host:hostFilter,agent:agentFilter,project:projectFilter,models:modelFilters,branch:branchFilter,tools:toolFilters,since:filterSince(timeFilter),sort:sortOrder,starred:starredOnly,tags:tagFilters,archiveScope},
       });
       job.saved=true;

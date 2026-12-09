@@ -358,8 +358,21 @@ pub(super) fn write_transcript(
             }
             let conversation = matches!(role.as_deref(), Some("user" | "assistant"))
                 && VISIBLE_CONVERSATION_KINDS.contains(&kind.as_str());
+            let tool_ids = if include_tools {
+                let mut tool_stmt=work.conn.prepare_cached("SELECT id FROM tool_invocation INDEXED BY tool_entry_idx WHERE session_id=?1 AND entry_id=?2 ORDER BY id LIMIT 101")?;
+                let tool_ids = tool_stmt
+                    .query_map(params![session_id, id], |r| r.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if tool_ids.len() > 100 {
+                    return Err(ExportError::Limit("tools per entry"));
+                }
+                tool_ids
+            } else {
+                Vec::new()
+            };
             let recorded_tool = options.include_tool_bodies
-                && (role.as_deref() == Some("tool")
+                && (!tool_ids.is_empty()
+                    || role.as_deref() == Some("tool")
                     || matches!(
                         kind.as_str(),
                         "tool" | "tool_call" | "tool_result" | "tool_use" | "command_execution"
@@ -382,7 +395,12 @@ pub(super) fn write_transcript(
             if source_parts.len() > 1000 {
                 return Err(ExportError::Limit("entry parts"));
             }
+            let project_user = role.as_deref() == Some("user");
+            let mut user_text = String::new();
             for (part_id, part_kind, part_ordinal) in source_parts {
+                if html && !conversation && part_kind == "text" {
+                    continue;
+                }
                 if part_kind != "text"
                     && !(options.include_tool_bodies
                         && matches!(
@@ -399,6 +417,16 @@ pub(super) fn write_transcript(
                     &["text", "data_json"][..]
                 } {
                     if let Some(text) = cell(work, "content_part", column, part_id, remaining)? {
+                        if project_user && part_kind == "text" {
+                            remaining = remaining
+                                .checked_sub(text.len())
+                                .ok_or(ExportError::Limit("entry bytes"))?;
+                            if !user_text.is_empty() {
+                                user_text.push('\n');
+                            }
+                            user_text.push_str(&text);
+                            continue;
+                        }
                         let sanitized = if *column == "data_json" {
                             privacy.structured_text(&text)?
                         } else {
@@ -410,27 +438,34 @@ pub(super) fn write_transcript(
                         part[column] = Value::String(sanitized);
                     }
                 }
-                parts.push(part);
+                if !project_user || part_kind != "text" {
+                    parts.push(part);
+                }
+            }
+            if project_user {
+                let projected = crate::prompt_projection::user_text(&user_text);
+                if !projected.trim().is_empty() {
+                    let sanitized = privacy.text(projected.trim());
+                    if sanitized.len() > projected.len().saturating_add(remaining) {
+                        return Err(ExportError::Limit("entry bytes"));
+                    }
+                    remaining = remaining
+                        .saturating_add(user_text.len())
+                        .checked_sub(sanitized.len())
+                        .ok_or(ExportError::Limit("entry bytes"))?;
+                    parts.insert(0, json!({"kind":"text","ordinal":0,"text":sanitized}));
+                }
             }
             let mut tools = Vec::new();
-            if include_tools {
-                let mut tool_stmt=work.conn.prepare_cached("SELECT id FROM tool_invocation INDEXED BY tool_entry_idx WHERE session_id=?1 AND entry_id=?2 ORDER BY id LIMIT 101")?;
-                let ids = tool_stmt
-                    .query_map(params![session_id, id], |r| r.get::<_, i64>(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                if ids.len() > 100 {
-                    return Err(ExportError::Limit("tools per entry"));
-                }
-                for id in ids {
-                    tools.push(tool(
-                        work,
-                        session_id,
-                        tool_identity,
-                        id,
-                        privacy,
-                        &mut remaining,
-                    )?);
-                }
+            for id in tool_ids {
+                tools.push(tool(
+                    work,
+                    session_id,
+                    tool_identity,
+                    id,
+                    privacy,
+                    &mut remaining,
+                )?);
             }
             if parts.is_empty() && tools.is_empty() {
                 continue;

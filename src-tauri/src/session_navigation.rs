@@ -53,78 +53,79 @@ fn preview_text(
     // Both role and kind must be visible. A native reasoning event can have
     // assistant role and a text part; never fall back to combined search text.
     let byte_limit = (PREVIEW_CHARACTERS * 4 + 4) as i64;
-    let event_id = conn
-        .query_row(
-            &format!(
-                "SELECT e.id FROM entry e WHERE e.session_id=?1 AND e.role=?2
-                 AND e.kind IN ({kinds}) AND EXISTS (
-                    SELECT 1 FROM content_part p WHERE p.entry_id=e.id AND p.kind='text'
-                    AND CASE WHEN octet_length(p.text)>?3 THEN 1
-                         ELSE trim(p.text,?4)<>'' END
-                 ) ORDER BY e.ordinal {order} LIMIT 1"
-            ),
-            (session_id, role, byte_limit, PREVIEW_BLANKS),
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
+    let mut candidates = conn
+        .prepare(&format!(
+            "SELECT e.id FROM entry e WHERE e.session_id=?1 AND e.role=?2
+         AND e.kind IN ({kinds}) AND EXISTS (
+            SELECT 1 FROM content_part p WHERE p.entry_id=e.id AND p.kind='text'
+            AND CASE WHEN octet_length(p.text)>?3 THEN 1 ELSE trim(p.text,?4)<>'' END
+         ) ORDER BY e.ordinal {order} LIMIT 16"
+        ))
         .map_err(|error| error.to_string())?;
-    let Some(event_id) = event_id else {
-        return Ok(Value::Null);
-    };
-
-    // At most four UTF-8 bytes per scalar. Read compact BLOB prefixes rather
-    // than materializing an arbitrarily large native text cell in Rust.
+    let events = candidates
+        .query_map((session_id, role, byte_limit, PREVIEW_BLANKS), |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(|error| error.to_string())?;
     let mut statement = conn
         .prepare(
             "SELECT substr(CAST(text AS BLOB),1,?2), octet_length(text)
-             FROM content_part WHERE entry_id=?1 AND kind='text'
-               AND CASE WHEN octet_length(text)>?2 THEN 1 ELSE trim(text,?4)<>'' END
-             ORDER BY ordinal LIMIT ?3",
+         FROM content_part WHERE entry_id=?1 AND kind='text'
+           AND CASE WHEN octet_length(text)>?2 THEN 1 ELSE trim(text,?4)<>'' END
+         ORDER BY ordinal LIMIT ?3",
         )
         .map_err(|error| error.to_string())?;
-    let mut parts = statement
-        .query((
-            event_id,
-            byte_limit,
-            PREVIEW_PARTS as i64 + 1,
-            PREVIEW_BLANKS,
-        ))
-        .map_err(|error| error.to_string())?;
-    let mut text = String::new();
-    let mut remaining = PREVIEW_CHARACTERS;
-    let mut truncated = false;
-    let mut count = 0;
-    while let Some(row) = parts.next().map_err(|error| error.to_string())? {
-        if count == PREVIEW_PARTS {
-            truncated = true;
-            break;
+    for event_id in events {
+        let mut parts = statement
+            .query((
+                event_id.map_err(|error| error.to_string())?,
+                byte_limit,
+                PREVIEW_PARTS as i64 + 1,
+                PREVIEW_BLANKS,
+            ))
+            .map_err(|error| error.to_string())?;
+        let mut raw = String::new();
+        let mut truncated = false;
+        let mut count = 0;
+        while let Some(row) = parts.next().map_err(|error| error.to_string())? {
+            if count == PREVIEW_PARTS {
+                truncated = true;
+                break;
+            }
+            count += 1;
+            let prefix: Vec<u8> = row.get(0).map_err(|error| error.to_string())?;
+            let bytes: i64 = row.get(1).map_err(|error| error.to_string())?;
+            if !raw.is_empty() {
+                raw.push_str("\n\n");
+            }
+            let valid = match std::str::from_utf8(&prefix) {
+                Ok(_) => prefix.len(),
+                Err(error) => error.valid_up_to(),
+            };
+            raw.push_str(&String::from_utf8_lossy(&prefix[..valid]));
+            if bytes > byte_limit {
+                truncated = true;
+                break;
+            }
         }
-        count += 1;
-        let prefix: Vec<u8> = row.get(0).map_err(|error| error.to_string())?;
-        let bytes: i64 = row.get(1).map_err(|error| error.to_string())?;
-        let part = String::from_utf8_lossy(&prefix);
-        let part = part.trim_matches(|character| PREVIEW_BLANKS.contains(character));
-        if part.is_empty() {
-            truncated |= bytes > byte_limit;
+        let text = if role == "user" {
+            hession_core::prompt_projection::user_text(&raw)
+        } else {
+            raw
+        };
+        let text = text.trim_matches(|character| PREVIEW_BLANKS.contains(character));
+        if text.is_empty() {
             continue;
         }
-        if !text.is_empty() && remaining >= 2 {
-            text.push_str("\n\n");
-            remaining -= 2;
-        } else if !text.is_empty() {
-            truncated = true;
-            break;
-        }
-        let end = part.char_indices().nth(remaining).map(|(index, _)| index);
-        let displayed = &part[..end.unwrap_or(part.len())];
-        remaining -= displayed.chars().count();
-        text.push_str(displayed);
-        if end.is_some() || bytes > byte_limit {
-            truncated = true;
-            break;
-        }
+        let end = text
+            .char_indices()
+            .nth(PREVIEW_CHARACTERS)
+            .map(|(index, _)| index);
+        return Ok(
+            json!({ "text": &text[..end.unwrap_or(text.len())], "truncated": truncated || end.is_some() }),
+        );
     }
-    Ok(json!({ "text": text, "truncated": truncated }))
+    Ok(Value::Null)
 }
 
 fn quick_look(conn: &Connection, id: i64) -> Result<Value, String> {
@@ -234,6 +235,22 @@ mod tests {
         )
         .unwrap();
         (directory, conn)
+    }
+
+    #[test]
+    fn quick_look_uses_first_prompt_after_hidden_context() {
+        let (_directory, conn) = fixture();
+        conn.execute_batch(
+            "INSERT INTO entry(id,session_id,ordinal,kind,role) VALUES
+           (200,1,-2,'message','user'), (201,1,-1,'message','user');
+           INSERT INTO content_part(entry_id,ordinal,kind,text) VALUES
+           (200,0,'text','<environment_context>fixture private context</environment_context>'),
+           (201,0,'text','<system-reminder>fixture private prompt'),
+           (201,1,'text','</system-reminder><USER_REQUEST>Visible question</USER_REQUEST>');",
+        )
+        .unwrap();
+        let preview = quick_look(&conn, 1).unwrap();
+        assert_eq!(preview["firstPrompt"]["text"], "Visible question");
     }
 
     #[test]
