@@ -2,7 +2,7 @@
 //! SQLite work runs in blocking helpers with a database path from `AppState`.
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -46,7 +46,7 @@ fn open_db(db_path: &Path) -> Result<Connection, String> {
     db::open_db(db_path).map_err(|e| e.to_string())
 }
 
-use hession_core::sessions::{attach_annotations, get_entries_after, get_session_metadata};
+use hession_core::sessions::{attach_annotations, get_session_metadata};
 #[cfg(test)]
 use hession_core::sessions::{get_entries_from_conn, get_session_from_conn};
 use hession_core::sql::{query_all, query_one};
@@ -672,7 +672,13 @@ pub async fn search_session_entries(
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = open_db(&path)?;
         let snapshot = conn.transaction().map_err(|e| e.to_string())?;
-        search_session_entries_from_conn(&snapshot, session_id, &q, limit, offset)
+        let mut results =
+            search_session_entries_from_conn(&snapshot, session_id, &q, limit, offset)?;
+        results["sessionToken"] =
+            json!(hession_core::session_changes::token(&snapshot, session_id)
+                .as_deref()
+                .and_then(hession_core::session_changes::bookmark_token));
+        Ok(results)
     })
     .await
     .map_err(|e| format!("Session search failed: {e}"))?
@@ -1447,6 +1453,8 @@ struct ExportRequest {
     include_stats: bool,
     include_tool_bodies: bool,
     expected_session: Option<ExportSessionIdentity>,
+    expected_revision: Option<String>,
+    include_raw: bool,
     format: String,
 }
 
@@ -1510,6 +1518,34 @@ fn export_ids(conn: &Connection, request: &ExportRequest) -> Result<Vec<i64>, St
         .map_err(|e| e.to_string())
 }
 
+fn export_revision(conn: &Connection) -> Result<String, String> {
+    let revision =
+        hession_core::library_revision::current(conn).map_err(|error| error.to_string())?;
+    Ok(format!("{}:{}", revision.identity, revision.revision))
+}
+
+#[tauri::command]
+pub async fn preview_transcript_export(
+    state: State<'_, AppState>,
+    scope: String,
+    filters: SessionFilters,
+) -> Result<Value, String> {
+    if !matches!(scope.as_str(), "library" | "filtered") {
+        return Err("Invalid bulk export scope".into());
+    }
+    let database = db_path_of(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut connection = hession_core::db::open_read_only(&database).map_err(|error| error.to_string())?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        connection.progress_handler(10_000, Some(move || std::time::Instant::now() >= deadline))
+            .map_err(|error| error.to_string())?;
+        let snapshot = connection.transaction().map_err(|error| error.to_string())?;
+        let request = ExportRequest { scope, filters, session_id:None, include_stats:false,
+            include_tool_bodies:false, expected_session:None, expected_revision:None, include_raw:false, format:"json".into() };
+        Ok(json!({"revision":export_revision(&snapshot)?,"count":export_ids(&snapshot,&request)?.len()}))
+    }).await.map_err(|error| error.to_string())?
+}
+
 fn write_export(
     conn: &rusqlite::Transaction<'_>,
     request: &ExportRequest,
@@ -1519,6 +1555,13 @@ fn write_export(
 ) -> Result<usize, String> {
     if !["session", "library", "filtered"].contains(&request.scope.as_str()) {
         return Err("Invalid export scope".into());
+    }
+    if let Some(expected) = &request.expected_revision {
+        if export_revision(conn)? != *expected {
+            return Err(
+                "The library changed while choosing a filename. Review the export again.".into(),
+            );
+        }
     }
     if request.scope == "session" {
         let session = request.session_id.ok_or("Select a session to export")?;
@@ -1583,18 +1626,6 @@ fn write_export(
     progress(0, total, 0);
     for (index, id) in ids.into_iter().enumerate() {
         job.check()?;
-        let mut session = get_session_metadata(conn, id)?;
-        let object = session.as_object_mut().ok_or("Invalid session")?;
-        for key in [
-            "raw_metadata_json",
-            "metrics_json",
-            "token_usage_json",
-            "source_uri",
-            "source_size",
-            "source_mtime",
-        ] {
-            object.remove(key);
-        }
         let stats = if request.include_stats {
             let stats = analytics::calculate_session(conn, &pricing, id)?;
             Some(json!({
@@ -1608,54 +1639,91 @@ fn write_export(
         } else {
             None
         };
+        if !request.include_raw {
+            hession_core::project_export::write_safe_transcript_session(
+                conn,
+                id,
+                &request.format,
+                &mut writer,
+                stats.as_ref(),
+                &job.html_cancel,
+                |entries| progress(index, total, entries as usize),
+            )
+            .map_err(|error| error.to_string())?;
+            progress(index + 1, total, 0);
+            continue;
+        }
+        let mut session = hession_core::sessions::get_export_session_metadata(conn, id)?;
+        let object = session.as_object_mut().ok_or("Invalid session")?;
+        for key in [
+            "raw_metadata_json",
+            "metrics_json",
+            "token_usage_json",
+            "source_uri",
+            "source_size",
+            "source_mtime",
+        ] {
+            object.remove(key);
+        }
         writer
             .session(&session, stats.as_ref())
             .map_err(|e| e.to_string())?;
-        let mut after = None;
+        let mut next_ordinal = None;
         let mut written = 0;
         loop {
             job.check()?;
-            let page = get_entries_after(conn, id, after)?;
-            if page.is_empty() {
+            let Some(entry) = hession_core::sessions::get_raw_export_entry(conn, id, next_ordinal)?
+            else {
+                break;
+            };
+            writer.entry(&entry).map_err(|error| error.to_string())?;
+            written += 1;
+            if written % 50 == 0 {
+                progress(index, total, written);
+            }
+            let ordinal = entry["ordinal"]
+                .as_i64()
+                .ok_or("Invalid transcript ordinal")?;
+            next_ordinal = ordinal.checked_add(1);
+            if next_ordinal.is_none() {
                 break;
             }
-            for entry in &page {
-                job.check()?;
-                writer.entry(entry).map_err(|e| e.to_string())?;
-            }
-            after = Some(
-                page.last()
-                    .and_then(|entry| entry["ordinal"].as_i64())
-                    .ok_or("Invalid transcript ordinal")?,
-            );
-            written += page.len();
-            progress(index, total, written);
         }
-        writer.unlinked_tools().map_err(|e| e.to_string())?;
-        let mut after = None;
+        writer.unlinked_tools().map_err(|error| error.to_string())?;
+        let mut next_id = i64::MIN;
+        let mut identifiers = conn.prepare_cached(
+            "SELECT id,coalesce(octet_length(call_id),0)+coalesce(octet_length(tool_name),0)
+             +coalesce(octet_length(command_text),0)+coalesce(octet_length(arguments_json),0)
+             +coalesce(octet_length(result_text),0)+coalesce(octet_length(status),0)
+             +coalesce(octet_length(started_at),0)+coalesce(octet_length(ended_at),0)
+             FROM tool_invocation WHERE session_id=?1 AND entry_id IS NULL AND id>=?2 ORDER BY id LIMIT 1",
+        ).map_err(|error| error.to_string())?;
         loop {
             job.check()?;
-            let tools = if let Some(after) = after {
-                query_all(conn,"SELECT * FROM tool_invocation WHERE session_id=? AND entry_id IS NULL AND id>? ORDER BY id LIMIT 500",&[SqlValue::Integer(id),SqlValue::Integer(after)])?
-            } else {
-                query_all(conn,"SELECT * FROM tool_invocation WHERE session_id=? AND entry_id IS NULL ORDER BY id LIMIT 500",&[SqlValue::Integer(id)])?
-            };
-            if tools.is_empty() {
+            let next: Option<(i64, i64)> = identifiers
+                .query_row((id, next_id), |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+                .map_err(|error| error.to_string())?;
+            let Some((tool_id, bytes)) = next else { break };
+            if bytes > 32 * 1024 * 1024 {
+                return Err("A tool invocation exceeds the full-fidelity export limit.".into());
+            }
+            let tool = query_one(
+                conn,
+                "SELECT * FROM tool_invocation WHERE id=?",
+                &[SqlValue::Integer(tool_id)],
+            )?
+            .ok_or("Tool invocation not found")?;
+            writer
+                .unlinked_tool(&tool)
+                .map_err(|error| error.to_string())?;
+            let Some(next) = tool_id.checked_add(1) else {
                 break;
-            }
-            for tool in &tools {
-                job.check()?;
-                writer.unlinked_tool(tool).map_err(|e| e.to_string())?;
-            }
-            after = Some(
-                tools
-                    .last()
-                    .and_then(|tool| tool["id"].as_i64())
-                    .ok_or("Invalid tool ID")?,
-            );
+            };
+            next_id = next;
         }
-        writer.end_session().map_err(|e| e.to_string())?;
-        progress(index + 1, total, written);
+        writer.end_session().map_err(|error| error.to_string())?;
+        progress(index + 1, total, 0);
     }
     writer.finish().map_err(|e| e.to_string())?;
     job.check()?;
@@ -1757,12 +1825,17 @@ pub async fn export_sessions(
     include_stats: bool,
     include_tool_bodies: Option<bool>,
     expected_session: Option<ExportSessionIdentity>,
+    expected_revision: Option<String>,
+    include_raw: Option<bool>,
     format: String,
 ) -> Result<Value, String> {
     let database = db_path_of(&state)?;
     let job = export_job(&exports, &job_id)?;
     if scope == "session" && expected_session.is_none() {
         return Err("Reopen the selected session before exporting.".into());
+    }
+    if matches!(scope.as_str(), "library" | "filtered") && expected_revision.is_none() {
+        return Err("Review the selected histories before exporting.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let request = ExportRequest {
@@ -1772,6 +1845,8 @@ pub async fn export_sessions(
             include_stats,
             include_tool_bodies: include_tool_bodies.unwrap_or(false),
             expected_session,
+            expected_revision,
+            include_raw: include_raw.unwrap_or(false),
             format,
         };
         let count = save_streamed_export(

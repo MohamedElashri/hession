@@ -296,17 +296,42 @@ pub(super) fn write_transcript(
     work: &Work<'_>,
     session_id: i64,
     portable: &str,
-    mut style: TranscriptStyle<'_>,
+    style: TranscriptStyle<'_>,
     output: &mut dyn Write,
     privacy: &mut Sanitizer<'_>,
     statistics: Option<&Value>,
 ) -> Result<TranscriptCounts, ExportError> {
-    let options = privacy.options;
-    let html = style.format == "html";
-    let include_tools = !html || options.include_tool_bodies;
-    let tool_identity = (!html).then_some(portable);
     let mut writer = ExportWriter::new(output, style.format);
     writer.begin("project", style.exported_at, 1)?;
+    let counts = write_projected_session(
+        work,
+        session_id,
+        portable,
+        style,
+        &mut writer,
+        privacy,
+        statistics,
+        true,
+    )?;
+    writer.finish()?;
+    Ok(counts)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_projected_session<W: Write>(
+    work: &Work<'_>,
+    session_id: i64,
+    portable: &str,
+    mut style: TranscriptStyle<'_>,
+    writer: &mut ExportWriter<W>,
+    privacy: &mut Sanitizer<'_>,
+    statistics: Option<&Value>,
+    project_archive: bool,
+) -> Result<TranscriptCounts, ExportError> {
+    let options = privacy.options;
+    let html = style.format == "html";
+    let include_tools = (project_archive && !html) || options.include_tool_bodies;
+    let tool_identity = (project_archive && !html).then_some(portable);
     let mut stats = statistics.cloned();
     if let Some(stats) = &mut stats {
         privacy.value(stats)?;
@@ -522,7 +547,6 @@ pub(super) fn write_transcript(
         }
     }
     writer.end_session()?;
-    writer.finish()?;
     Ok(counts)
 }
 pub(super) fn session_stats(conn: &Connection, id: i64) -> Result<Option<Value>, ExportError> {

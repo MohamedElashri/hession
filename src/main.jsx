@@ -116,6 +116,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [exportOpen,setExportOpen]=useState(false),[exportScope,setExportScope]=useState('filtered'),[exportFormat,setExportFormat]=useState('markdown'),[exportBusy,setExportBusy]=useState(false);
   const [exportProgress,setExportProgress]=useState({phase:'',done:0,total:0}),[exportStopping,setExportStopping]=useState(false);
   const [includeExportTools,setIncludeExportTools]=useState(false),[exportError,setExportError]=useState('');
+  const [includeRawExport,setIncludeRawExport]=useState(false);
   const [exportStopped,setExportStopped]=useState(false);
   const exportDialogRef=useRef(null);
   useEffect(()=>{
@@ -517,8 +518,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       if(job.cancelled){await api('cancel_export',{jobId:job.id});return;}
       unlisten=await listen('export-progress',({payload})=>{if(payload.jobId===job.id&&!job.cancelled)setExportProgress({phase:payload.done<payload.total?`Writing session ${payload.done+1} of ${payload.total}${payload.entries?` · ${payload.entries.toLocaleString()} entries`:''}`:'Finishing export',done:payload.done,total:payload.total});});
       if(job.cancelled)return;
-      setExportProgress({phase:'Choose where to save',done:0,total:0});
-      const count=exportScope==='session'?1:exportScope==='library'?stats.sessions:total;
+      const filters={includeSubagents,q:query,host:hostFilter,agent:agentFilter,project:projectFilter,models:modelFilters,branch:branchFilter,tools:toolFilters,since:filterSince(timeFilter),sort:sortOrder,starred:starredOnly,tags:tagFilters,archiveScope};
+      const preview=exportScope==='session'?null:await api('preview_transcript_export',{scope:exportScope,filters});
+      if(job.cancelled)return;
+      const count=preview?.count??1;
+      setExportProgress({phase:'Choose where to save',done:0,total:count});
       const path=await save({defaultPath:exportFilename(exportScope,exportSession,count,exportFormat),filters:[{name:label,extensions:[extension]}]});
       if(!path||job.cancelled)return;
       setExportProgress({phase:'Writing export',done:0,total:count});
@@ -526,8 +530,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       const result=await api('export_sessions',{
         jobId:job.id,path,format:exportFormat,scope:exportScope,id:exportSession?.id??null,
         includeStats:exportFormat!=='html'&&includeStats,includeToolBodies:exportFormat==='html'&&includeExportTools,
-        expectedSession,
-        filters:{includeSubagents,q:query,host:hostFilter,agent:agentFilter,project:projectFilter,models:modelFilters,branch:branchFilter,tools:toolFilters,since:filterSince(timeFilter),sort:sortOrder,starred:starredOnly,tags:tagFilters,archiveScope},
+        expectedSession,expectedRevision:preview?.revision??null,includeRaw:exportFormat!=='html'&&includeRawExport,filters,
       });
       job.saved=true;
       await job.stopPromise;
@@ -541,9 +544,9 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     }
   };
 
-  const closeTranscriptExport=()=>{setExportOpen(false);setIncludeExportTools(false);setExportStopped(false);setExportError('');};
+  const closeTranscriptExport=()=>{setExportOpen(false);setIncludeExportTools(false);setIncludeRawExport(false);setExportStopped(false);setExportError('');};
   const changeExportFormat=format=>{
-    setExportFormat(format);setIncludeExportTools(false);setExportStopped(false);setExportError('');
+    setExportFormat(format);setIncludeExportTools(false);setIncludeRawExport(false);setExportStopped(false);setExportError('');
     if(format==='html')setExportScope('session');
   };
 
@@ -612,7 +615,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     if(detailLoading||!searchTarget||scrolledTarget.current===searchTarget)return;
     if(!searchSnapshotMatches){
       scrolledTarget.current=searchTarget;
-      requestAnimationFrame(()=>setNotice('The transcript changed while opening this bookmark. Open the bookmark again.'));
+      requestAnimationFrame(()=>setNotice('The transcript changed. Refresh the results before opening this message.'));
       return;
     }
     const target=document.getElementById(`entry-${searchTarget.entryId}`);
@@ -622,14 +625,16 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     }
   },[detail,detailLoading,searchTarget,searchSnapshotMatches,transcriptView]);
   const openSearchEntry=entry=>{
+    if(entry.sessionToken===null){setNotice('Refresh the results before opening this message.');return;}
     pageScroll.current=null;
-    setEntryFilter('all');setTranscriptView('log');setSearchTarget({entryId:entry.id});
+    setEntryFilter('all');setTranscriptView('log');setSearchTarget({entryId:entry.id,sessionToken:entry.sessionToken});
     setCollapsedEntries(previous=>{const next=new Set(previous);next.delete(entry.id);return next;});
     setDetailPage(Math.floor(entry.position/DETAIL_PAGE_SIZE)+1);
   };
   // Shared with search and project/file sources: positions are row offsets, not ordinals.
   const openSessionSource=(sessionId,source)=>{
     selectSession(sessionId);
+    if(source?.sessionToken===null&&source.entryId!=null){setNotice('Refresh the results before opening this message.');return;}
     if(!source||!Number.isInteger(source.entryId)||!Number.isInteger(source.position)||source.position<0)return;
     pageScroll.current=null;
     setSourceJump({sessionId,entryId:source.entryId,position:source.position,sessionToken:source.sessionToken});
@@ -642,7 +647,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       else if(!matchesTranscriptToken(detail?.readToken,source.sessionToken))loadDetail();
     }
   };
-  const openDeveloperResult=result=>openSessionSource(result.sessionId,{entryId:result.entryId,position:result.position});
+  const openDeveloperResult=result=>openSessionSource(result.sessionId,{entryId:result.entryId,position:result.position,sessionToken:result.sessionToken});
   const turns=useMemo(()=>buildConversation(detail?.entries),[detail?.entries]);
   const openTurn=id=>{setTranscriptView('conversation');requestAnimationFrame(()=>document.getElementById(`turn-${id}`)?.scrollIntoView({block:'start'}));};
   // Transcript pagination derived from the backend's total/limit/offset.
@@ -1080,8 +1085,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       )}
     </main>
     {exportOpen&&<TranscriptExportDialog dialogRef={exportDialogRef} scope={exportScope} format={exportFormat} busy={exportBusy} stopping={exportStopping} stopped={exportStopped} progress={exportProgress}
-      developerSearch={developerSearchActive} total={total} session={!isDetailLoading?detail?.session:null} includeStats={includeStats} includeTools={includeExportTools} error={exportError}
-      onScope={scope=>{setExportScope(scope);setExportError('');}} onFormat={changeExportFormat} onTools={setIncludeExportTools}
+      developerSearch={developerSearchActive} total={total} session={!isDetailLoading?detail?.session:null} includeStats={includeStats} includeTools={includeExportTools} includeRaw={includeRawExport} error={exportError}
+      onScope={scope=>{setExportScope(scope);setExportError('');}} onFormat={changeExportFormat} onTools={setIncludeExportTools} onRaw={setIncludeRawExport}
       onStats={value=>{setIncludeStats(value);try{localStorage.setItem(storageKey('export-stats'),String(value));}catch{setExportError('Could not save the export preference.');}}}
       onSave={runExport} onStop={stopExport} onClose={closeTranscriptExport}/>}
     {resumeOpen&&<div className="export-backdrop" onClick={e=>{if(e.target===e.currentTarget&&!resumeBusy)setResumeOpen(false);}}><div ref={resumeDialogRef} className="export-dialog resume-dialog" role="dialog" aria-modal="true" aria-labelledby="resume-title" onKeyDown={e=>{if(e.key==='Escape'&&!resumeBusy)setResumeOpen(false);}}><div className="export-heading"><h2 id="resume-title">Resume session</h2><button type="button" className="icon-button" aria-label="Close resume" disabled={resumeBusy} onClick={()=>setResumeOpen(false)}><X size={17}/></button></div>{detail&&<p className="resume-sub">{familyLabel(detail.session.agent)} · {detail.session.title||'Untitled session'}</p>}{resumeTerminals.length>0&&<ExportSelect label="Terminal" value={resumeTerminal} disabled={resumeBusy} onChange={changeResumeTerminal} options={resumeTerminals.map(t=>({value:t.id,label:t.available?t.label:`${t.label} — not installed`,disabled:!t.available}))}/>}{resumeBusy&&!resumeInfo&&<div className="export-progress-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={16}/><span>Preparing resume command…</span></div>}{resumeInfo?.displayCommand&&<pre className="resume-command">{resumeInfo.displayCommand}</pre>}{resumeInfo?.host?<p className="resume-meta">Runs on <strong>{resumeInfo.host}</strong> over SSH, in {detail?.session.cwd||'the home directory'}.</p>:resumeInfo?.cwd&&<p className="resume-meta">Working directory: {resumeInfo.cwd}{resumeInfo.cwdFallback?' (fallback)':''}</p>}{resumeInfo?.cliFound===false&&<p className="resume-meta resume-warn">Agent CLI not found. Install it or copy the command above into a terminal.</p>}{resumeInfo?.sourceExists===false&&<p className="resume-meta resume-warn">Original session file is missing; the agent may report it as not found.</p>}{(resumeInfo?.warnings||[]).map(w=><p key={w} className="resume-meta resume-warn">{w}</p>)}{resumeError&&<div className="error-strip"><CircleHelp size={15}/><span>{resumeError}</span><button onClick={()=>setResumeError('')} aria-label="Dismiss"><X size={14}/></button></div>}<div className="export-actions"><button type="button" className="btn" disabled={resumeBusy||!(resumeInfo?.displayCommand)} onClick={copyResumeCommand}>{resumeCopied?<Check size={14}/>:<Copy size={14}/>}{resumeCopied?'Copied':'Copy command'}</button><button type="button" className="btn primary" disabled={resumeBusy||!resumeInfo} onClick={launchResume}>{resumeBusy?<LoaderCircle className="spin" size={14}/>:<Terminal size={14}/>}{resumeBusy?'Working…':'Resume in terminal'}</button></div></div></div>}

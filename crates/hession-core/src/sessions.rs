@@ -20,6 +20,10 @@ pub fn get_session_metadata(conn: &Connection, session_id: i64) -> Result<Value,
     get_session_metadata_projected(conn, session_id, false)
 }
 
+pub fn get_export_session_metadata(conn: &Connection, session_id: i64) -> Result<Value, String> {
+    get_session_metadata_projected(conn, session_id, true)
+}
+
 fn get_session_metadata_projected(
     conn: &Connection,
     session_id: i64,
@@ -287,6 +291,36 @@ pub fn get_entries_from_conn(
         ],
     )?;
     attach_entry_details(conn, entries)
+}
+
+/// Full-fidelity desktop export reads one preflighted entry at a time.
+pub fn get_raw_export_entry(
+    conn: &Connection,
+    session_id: i64,
+    after: Option<i64>,
+) -> Result<Option<Value>, String> {
+    use rusqlite::OptionalExtension;
+    let next: Option<(i64, i64)> = conn.query_row(
+        "SELECT id,coalesce(octet_length(external_entry_id),0)+coalesce(octet_length(turn_id),0)
+         +coalesce(octet_length(kind),0)+coalesce(octet_length(role),0)+coalesce(octet_length(occurred_at),0)
+         +coalesce(octet_length(search_text),0)+coalesce(octet_length(payload_json),0)
+         FROM entry WHERE session_id=?1 AND ordinal>=?2 ORDER BY ordinal LIMIT 1",
+        (session_id, after.unwrap_or(i64::MIN)), |row| Ok((row.get(0)?,row.get(1)?)),
+    ).optional().map_err(|error| error.to_string())?;
+    let Some((id, raw)) = next else {
+        return Ok(None);
+    };
+    let (bodies, details) = reading_entry_size(conn, session_id, id)?;
+    if raw.saturating_add(bodies) > READING_ENTRY_BYTES || details > READING_MAX_DETAILS {
+        return Err("An entry exceeds the full-fidelity export limit.".into());
+    }
+    let entry = query_one(
+        conn,
+        "SELECT * FROM entry WHERE id=?",
+        &[SqlValue::Integer(id)],
+    )?
+    .ok_or("Transcript entry not found")?;
+    Ok(attach_entry_details(conn, vec![entry])?.pop())
 }
 
 pub fn get_entries_after(

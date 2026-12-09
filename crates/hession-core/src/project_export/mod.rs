@@ -393,6 +393,46 @@ impl<W: Write> Write for HtmlOutput<'_, W> {
     }
 }
 
+/// Append a redacted session to an existing desktop transcript export.
+pub fn write_safe_transcript_session<W: Write>(
+    conn: &rusqlite::Transaction<'_>,
+    session_id: i64,
+    format: &str,
+    writer: &mut crate::transcript_export::ExportWriter<W>,
+    statistics: Option<&serde_json::Value>,
+    cancel: &ExportCancellation,
+    mut progress: impl FnMut(u64),
+) -> Result<(), ExportError> {
+    let limits = ExportLimits {
+        max_cell_bytes: 1024 * 1024,
+        ..ExportLimits::default()
+    };
+    let work = Work {
+        conn,
+        cancel,
+        limits,
+        deadline: Instant::now() + Duration::from_millis(limits.timeout_ms),
+    };
+    configure_metadata_bounds(conn)?;
+    let options = ExportOptions::default();
+    let mut privacy = Sanitizer::new(&options);
+    transcript::write_projected_session(
+        &work,
+        session_id,
+        &session_id.to_string(),
+        transcript::TranscriptStyle {
+            format,
+            exported_at: "",
+            progress: Some(&mut progress),
+        },
+        writer,
+        &mut privacy,
+        statistics,
+        false,
+    )?;
+    Ok(())
+}
+
 /// Writes the shareable HTML projection in the caller's read transaction.
 /// The caller owns the temporary file, interrupt handler and atomic publication.
 pub fn write_session_html(

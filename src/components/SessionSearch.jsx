@@ -35,7 +35,7 @@ export default function SessionSearch({ sessionId, onOpen }) {
     {query && <button type="button" aria-label="Clear session search" onClick={() => changeQuery('')}><X size={14}/></button>}</label>
     {query.trim() && <div className="session-search-results">
       <div role="status" aria-live="polite">{!current ? 'Searching the complete session…' : current.error || `${current.total} matching entries`}</div>
-      {current?.entries?.map(entry => <button type="button" className="session-search-hit" key={entry.id} onClick={() => onOpen(entry)}>
+      {current?.entries?.map(entry => <button type="button" className="session-search-hit" key={entry.id} onClick={() => onOpen({ ...entry, sessionToken: current.sessionToken })}>
         <strong>{entry.role || entry.kind} · Open in full log</strong><span><Excerpt text={entry.excerpt}/></span>
       </button>)}
       {current?.total > PAGE_SIZE && <nav className="pagination-controls" aria-label="Session search pages">

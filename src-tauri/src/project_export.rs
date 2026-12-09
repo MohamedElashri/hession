@@ -116,7 +116,8 @@ fn prepare_at(
     if project.project_key != expected_key {
         return Err("The selected workspace changed; reopen its export preview".into());
     }
-    request.filters.project = project.recorded_path;
+    // The verified workspace ID already constrains selection. Recorded paths are labels.
+    request.filters.project.clear();
     tx.commit().map_err(|e| e.to_string())?;
     drop(conn);
     let plan = project_export::prepare(&Library::new(path), &request, &scope, target, cancel)

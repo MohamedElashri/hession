@@ -4,7 +4,7 @@ import ExportSelect from './ExportSelect.jsx';
 
 export default function TranscriptExportDialog({
   dialogRef, scope, format, busy, stopping, stopped, progress, developerSearch, total, session,
-  includeStats, includeTools, error, onScope, onFormat, onStats, onTools, onSave, onStop, onClose,
+  includeStats, includeTools, includeRaw, error, onScope, onFormat, onStats, onTools, onRaw, onSave, onStop, onClose,
 }) {
   const html = format === 'html';
   const filteredUnavailable = developerSearch && scope === 'filtered';
@@ -45,7 +45,9 @@ export default function TranscriptExportDialog({
         <p>HTML opens offline in a browser. Hession masks common secrets and absolute paths. Review the saved file before sharing.</p>
       </> : <>
         <label className="export-stats"><input type="checkbox" checked={includeStats} disabled={busy} onChange={event => onStats(event.target.checked)}/>Include session stats (tokens, estimated cost, duration, turns, tools)</label>
-        <p>Exports include full transcripts, stars, and tags.</p>
+        <label className="export-stats"><input type="checkbox" checked={Boolean(includeRaw)} disabled={busy} onChange={event => onRaw(event.target.checked)}/>Include full-fidelity history</label>
+        {includeRaw ? <p role="status">Full-fidelity history includes raw events, tool inputs and outputs, and may expose private context or credentials.</p>
+          : <p>Sharing export uses visible conversation text and masks common secrets and absolute paths.</p>}
         {developerSearch && <p>Switch to Legacy search for filtered transcript exports. Selected-session and whole-library exports remain available.</p>}
       </>}
       {error && <div role="alert" className="data-error">{error}</div>}

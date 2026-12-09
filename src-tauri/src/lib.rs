@@ -211,6 +211,7 @@ pub fn run() {
             commands::begin_export,
             commands::cancel_export,
             commands::finish_export,
+            commands::preview_transcript_export,
             commands::export_sessions,
             commands::get_agents,
             commands::get_projects,

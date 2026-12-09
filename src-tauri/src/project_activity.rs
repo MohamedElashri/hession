@@ -45,12 +45,14 @@ pub struct DesktopActivity {
     #[serde(flatten)]
     pub activity: ActivityPage,
     pub entry_positions: BTreeMap<i64, i64>,
+    pub entry_tokens: BTreeMap<i64, Option<String>>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct DesktopRecordedGit {
     pub contexts: Vec<RecordedGitContext>,
     pub entry_positions: BTreeMap<i64, i64>,
+    pub entry_tokens: BTreeMap<i64, Option<String>>,
     pub has_more: bool,
     pub next_offset: Option<u64>,
 }
@@ -65,8 +67,10 @@ fn bounded_response<T: Serialize>(value: T) -> Result<T, String> {
 fn positions_of(
     conn: &Connection,
     sources: impl Iterator<Item = projects::SourceReference>,
-) -> Result<BTreeMap<i64, i64>, String> {
+) -> Result<(BTreeMap<i64, i64>, BTreeMap<i64, Option<String>>), String> {
     let mut positions = BTreeMap::new();
+    let mut tokens = BTreeMap::new();
+    let mut revisions = BTreeMap::new();
     let mut stmt=conn.prepare("SELECT count(*) FROM entry WHERE session_id=?1 AND ordinal < (SELECT ordinal FROM entry WHERE id=?2 AND session_id=?1)").map_err(|e|e.to_string())?;
     for source in sources {
         if let Some(id) = source.entry_id {
@@ -74,9 +78,15 @@ fn positions_of(
                 .query_row((source.session_id, id), |r| r.get::<_, i64>(0))
                 .map_err(|e| e.to_string())?;
             positions.insert(id, position);
+            let token = revisions.entry(source.session_id).or_insert_with(|| {
+                hession_core::session_changes::token(conn, source.session_id)
+                    .as_deref()
+                    .and_then(hession_core::session_changes::bookmark_token)
+            });
+            tokens.insert(id, token.clone());
         }
     }
-    Ok(positions)
+    Ok((positions, tokens))
 }
 fn recorded_at(path: &Path, workspace_id: i64, page: Page) -> Result<DesktopRecordedGit, String> {
     let page = validate_page(page)?;
@@ -96,13 +106,15 @@ fn recorded_at(path: &Path, workspace_id: i64, page: Page) -> Result<DesktopReco
     if has_more {
         contexts.pop();
     }
-    let entry_positions = positions_of(&tx, contexts.iter().map(|c| c.source.clone()))?;
+    let (entry_positions, entry_tokens) =
+        positions_of(&tx, contexts.iter().map(|c| c.source.clone()))?;
     let next_offset = (has_more
         && page.offset + u64::from(page.limit) <= hession_core::service::MAX_OFFSET)
         .then_some(page.offset + u64::from(page.limit));
     bounded_response(DesktopRecordedGit {
         contexts,
         entry_positions,
+        entry_tokens,
         has_more,
         next_offset,
     })
@@ -222,13 +234,14 @@ fn activity_at(
         reported_path,
     )
     .map_err(|e| e.to_string())?;
-    let positions = positions_of(
+    let (positions, entry_tokens) = positions_of(
         &tx,
         activity.evidence.iter().map(|item| item.source.clone()),
     )?;
     bounded_response(DesktopActivity {
         activity,
         entry_positions: positions,
+        entry_tokens,
     })
 }
 

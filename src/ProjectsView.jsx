@@ -54,9 +54,11 @@ function Pages({ label, offset, hasMore, nextOffset, onChange, busy = false }) {
     {hasMore && nextOffset == null && <span>Result limit reached; narrow the selection.</span>}
   </nav>;
 }
-function SourceButton({ source, positions, onSelectSession }) {
+function SourceButton({ source, positions, tokens, onSelectSession }) {
   const position = source.entry_id != null ? positions?.[source.entry_id] : null;
-  return <button type="button" className="project-source" onClick={() => onSelectSession(source.session_id, { entryId: position != null ? source.entry_id : null, position })}>
+  const sourceTarget = { entryId: position != null ? source.entry_id : null, position };
+  if (tokens) sourceTarget.sessionToken = tokens[source.entry_id] ?? null;
+  return <button type="button" className="project-source" onClick={() => onSelectSession(source.session_id, sourceTarget)}>
     {position != null ? `Open session ${source.session_id}, event ${source.entry_ordinal ?? source.entry_id}` : `Open session ${source.session_id}`}
   </button>;
 }
@@ -73,7 +75,7 @@ function Activity({ workspaceId, reportedPath, refreshKey, onSelectSession }) {
         <div><code>{item.reported_path}</code><EvidenceLabel category={item.category}/></div>
         <p>{item.agent_family}{item.tool_name && ` · ${item.tool_name}`}{item.occurred_at && ` · ${item.occurred_at}`}</p>
         {item.candidate_workspace_relative_path ? <p>Workspace path candidate: <code>{item.candidate_workspace_relative_path}</code> · unverified</p> : <p>Unresolved recorded path · no filesystem access</p>}
-        <SourceButton source={item.source} positions={read.data?.entry_positions} onSelectSession={onSelectSession}/>
+        <SourceButton source={item.source} positions={read.data?.entry_positions} tokens={read.data?.entry_tokens} onSelectSession={onSelectSession}/>
       </li>)}</ul>
     </ReadState>
     <Pages label="activity pages" offset={offset} hasMore={read.data?.has_more} nextOffset={read.data?.next_offset} onChange={setOffset} busy={read.loading}/>
@@ -104,7 +106,7 @@ function GitContext({ project, refreshKey, onSelectSession }) {
       <ul className="project-events">{rows.map(item => <li key={item.context_id}>
         <p>Recorded branch: <code>{item.branch || 'not recorded'}</code> · Recorded commit: <code>{item.commit_sha || 'not recorded'}</code></p>
         <p>{item.observed_at || 'Observation time not recorded'}</p>
-        <SourceButton source={item.source} positions={recorded.data?.entry_positions} onSelectSession={onSelectSession}/>
+        <SourceButton source={item.source} positions={recorded.data?.entry_positions} tokens={recorded.data?.entry_tokens} onSelectSession={onSelectSession}/>
       </li>)}</ul>
     </ReadState>
     <Pages label="recorded Git pages" offset={offset} hasMore={recorded.data?.has_more} nextOffset={recorded.data?.next_offset} onChange={setOffset} busy={recorded.loading}/>

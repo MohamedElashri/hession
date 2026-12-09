@@ -1,4 +1,5 @@
 use super::*;
+use hession_core::sessions::get_entries_after;
 use rusqlite::params;
 
 #[test]
@@ -454,6 +455,8 @@ fn request(format: &str) -> ExportRequest {
         include_stats: true,
         include_tool_bodies: false,
         expected_session: None,
+        expected_revision: None,
+        include_raw: true,
         format: format.into(),
     }
 }
@@ -545,6 +548,8 @@ fn export_id_selection_matches_search_for_each_filter_and_sort() {
                 include_stats: false,
                 include_tool_bodies: false,
                 expected_session: None,
+                expected_revision: None,
+                include_raw: true,
                 format: "json".into(),
             };
             assert_eq!(export_ids(&conn, &request).unwrap(), expected);
