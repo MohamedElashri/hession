@@ -85,6 +85,7 @@ fn visit_rows(
     }
     Ok(())
 }
+const MAX_RESTORE_SESSIONS: i64 = 200_000;
 const MAX_RESTORE_ROWS: usize = 2_000_000;
 const MAX_RESTORE_ROW_BYTES: i32 = 64 * 1024 * 1024;
 
@@ -117,7 +118,22 @@ fn insert(conn: &Connection, table: &str, row: &Row) -> Result<i64, String> {
     Ok(conn.last_insert_rowid())
 }
 
-fn selection(conn: &Connection, f: &DataFilters) -> Result<Vec<i64>, String> {
+fn selection(conn: &Connection, filters: &DataFilters) -> Result<Vec<i64>, String> {
+    select_sessions(conn, filters, -1)
+}
+
+fn restore_selection(conn: &Connection, filters: &DataFilters) -> Result<Vec<i64>, String> {
+    let ids = select_sessions(conn, filters, MAX_RESTORE_SESSIONS + 1)?;
+    if ids.len() > MAX_RESTORE_SESSIONS as usize {
+        return Err(
+            "The restore includes too many sessions. Narrow the import filters and try again."
+                .into(),
+        );
+    }
+    Ok(ids)
+}
+
+fn select_sessions(conn: &Connection, f: &DataFilters, limit: i64) -> Result<Vec<i64>, String> {
     let parse_boundary = |value: &str| {
         if value.is_empty() {
             Ok(None)
@@ -175,7 +191,8 @@ fn selection(conn: &Connection, f: &DataFilters) -> Result<Vec<i64>, String> {
     } else {
         format!("WHERE {}", conditions.join(" AND "))
     };
-    let mut stmt = sql(conn.prepare(&format!("SELECT s.id FROM session s JOIN agent a ON a.id=s.agent_id LEFT JOIN workspace w ON w.id=s.workspace_id {condition} ORDER BY s.id")))?;
+    values.push(Value::Integer(limit));
+    let mut stmt = sql(conn.prepare(&format!("SELECT s.id FROM session s JOIN agent a ON a.id=s.agent_id LEFT JOIN workspace w ON w.id=s.workspace_id {condition} ORDER BY s.id LIMIT ?")))?;
     let results = sql(stmt.query_map(params_from_iter(values), |r| r.get(0)))?;
     sql(results.collect())
 }
@@ -678,7 +695,7 @@ pub async fn preview_data_import(
         different_file(Path::new(&path), &database)?;
         let tx = sql(destination.transaction())?;
         let source = open_backup(Path::new(&path), &tx)?;
-        let ids = selection(&source, &filters)?;
+        let ids = restore_selection(&source, &filters)?;
         select_ids(&source, &ids)?;
         let source_token = token(&source, &ids)?;
         let (plan, import_token) = import_plan(&tx, &source, &source_token)?;
@@ -752,7 +769,7 @@ pub async fn import_saved_data(
         let mut destination = open(&database)?;
         different_file(Path::new(&path), &database)?;
         let source = open_backup(Path::new(&path), &destination)?;
-        let ids = selection(&source, &filters)?;
+        let ids = restore_selection(&source, &filters)?;
         select_ids(&source, &ids)?;
         let source_token = token(&source, &ids)?;
         let _writer = crate::db::user_write(&destination).map_err(|e| e.to_string())?;

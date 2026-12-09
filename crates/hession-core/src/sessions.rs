@@ -26,22 +26,37 @@ fn get_session_metadata_projected(
     reading: bool,
 ) -> Result<Value, String> {
     let columns = if reading {
-        "s.id,s.agent_id,s.workspace_id,s.external_id,s.source_uri,s.source_format,
-         s.source_version,s.agent_version,s.cwd,s.title,s.started_at,s.last_event_at,
-         s.imported_at,s.source_size,s.source_mtime,NULL AS raw_metadata_json,
+        "s.id,s.agent_id,s.workspace_id,
+         CASE WHEN octet_length(s.external_id)<=65536 THEN s.external_id END AS external_id,
+         CASE WHEN octet_length(s.source_uri)<=65536 THEN s.source_uri END AS source_uri,
+         substr(s.source_format,1,128) AS source_format,substr(s.source_version,1,128) AS source_version,
+         substr(s.agent_version,1,128) AS agent_version,substr(s.cwd,1,16384) AS cwd,
+         substr(s.title,1,4096) AS title,substr(s.started_at,1,128) AS started_at,
+         substr(s.last_event_at,1,128) AS last_event_at,substr(s.imported_at,1,128) AS imported_at,
+         s.source_size,s.source_mtime,NULL AS raw_metadata_json,
          CASE WHEN octet_length(s.token_usage_json)<=65536 THEN s.token_usage_json END AS token_usage_json,
          CASE WHEN octet_length(s.metrics_json)<=65536 THEN s.metrics_json END AS metrics_json,
-         s.host,s.is_subagent"
+         substr(s.host,1,4096) AS host,s.is_subagent"
     } else {
         "s.*"
+    };
+    let dimensions = if reading {
+        "substr(a.family,1,128) AS agent,substr(a.product,1,256) AS product,substr(w.path,1,16384) AS project"
+    } else {
+        "a.family AS agent,a.product,w.path AS project"
+    };
+    let (branch, model) = if reading {
+        ("substr(branch,1,4096)", "substr(model_key,1,4096)")
+    } else {
+        ("branch", "model_key")
     };
     let mut session = query_one(
         conn,
         &format!(
-            "SELECT {columns},a.family AS agent,a.product,w.path AS project,\
-             (SELECT branch FROM session_context c WHERE c.session_id=s.id \
+            "SELECT {columns},{dimensions},\
+             (SELECT {branch} FROM session_context c WHERE c.session_id=s.id \
               AND c.branch IS NOT NULL ORDER BY c.id DESC LIMIT 1) AS branch,\
-             (SELECT model_key FROM session_context c JOIN model m ON m.id=c.model_id \
+             (SELECT {model} FROM session_context c JOIN model m ON m.id=c.model_id \
               WHERE c.session_id=s.id ORDER BY c.id DESC LIMIT 1) AS model \
              FROM session s JOIN agent a ON a.id=s.agent_id \
              LEFT JOIN workspace w ON w.id=s.workspace_id \
@@ -51,7 +66,7 @@ fn get_session_metadata_projected(
     )?
     .ok_or_else(|| "Session not found".to_string())?;
 
-    attach_annotations(conn, &mut session)?;
+    attach_annotations_projected(conn, &mut session, reading)?;
     Ok(session)
 }
 
@@ -392,6 +407,14 @@ fn attach_entry_details_projected(
 }
 
 pub fn attach_annotations(conn: &Connection, session: &mut Value) -> Result<(), String> {
+    attach_annotations_projected(conn, session, false)
+}
+
+fn attach_annotations_projected(
+    conn: &Connection,
+    session: &mut Value,
+    reading: bool,
+) -> Result<(), String> {
     let id = session["id"].as_i64().ok_or("Invalid session ID")?;
     session["starred"] = json!(query_one(
         conn,
@@ -402,7 +425,11 @@ pub fn attach_annotations(conn: &Connection, session: &mut Value) -> Result<(), 
     .unwrap_or(false));
     session["tags"] = json!(query_all(
         conn,
-        "SELECT label FROM session_tag WHERE session_id=? ORDER BY label",
+        if reading {
+            "SELECT label FROM session_tag WHERE session_id=? AND octet_length(label)<=512 ORDER BY label LIMIT 500"
+        } else {
+            "SELECT label FROM session_tag WHERE session_id=? ORDER BY label"
+        },
         &[SqlValue::Integer(id)]
     )?
     .into_iter()
