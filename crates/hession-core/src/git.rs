@@ -555,18 +555,18 @@ fn review_checkout(
         remaining: HARD_OUTPUT,
         commands: 0,
     };
-    let root = match runner.text(&["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path).canonicalize()?,
-        Err(GitError::Unavailable)
-            if !cwd
-                .ancestors()
-                .any(|path| path.join(".git").symlink_metadata().is_ok()) =>
-        {
-            return Ok(None)
-        }
-        Err(error) => return Err(error),
+    // Bind Git's answer to the checkout on disk. A configured core.worktree
+    // must not redirect review to an unrelated directory.
+    let Some(discovered) = cwd.ancestors().find(|path| {
+        let marker = path.join(".git");
+        marker.symlink_metadata().is_ok_and(|metadata| {
+            !metadata.is_dir() || marker.join("HEAD").symlink_metadata().is_ok()
+        })
+    }) else {
+        return Ok(None);
     };
-    if !cwd.starts_with(&root) {
+    let root = PathBuf::from(runner.text(&["rev-parse", "--show-toplevel"])?).canonicalize()?;
+    if root != discovered {
         return Err(GitError::Unavailable);
     }
     runner.root = root.clone();

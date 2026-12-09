@@ -373,7 +373,12 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   useEffect(()=>{const timer=setInterval(()=>setCurrentTime(Date.now()),60000);return()=>clearInterval(timer);},[]);
   useEffect(()=>{
     const t=setTimeout(loadSessions,developerSearchActive?0:query?180:0);
-    return()=>{clearTimeout(t);sessionRequest.current++;};
+    return()=>{
+      clearTimeout(t);
+      // Invalidate any outstanding list response when the search mode changes.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      sessionRequest.current++;
+    };
   },[loadSessions,query,developerSearchActive,reviewRevision]);
   const detailCache=useRef(null);
   const detailForeground=useRef(null);
@@ -703,7 +708,6 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     if(window.matchMedia?.('(max-width: 760px)')?.matches)showSearchResults();
   };
   const updateQuery=value=>{
-    if(searchEngine==='developer'&&value.trim()&&!query.trim()&&!navigationRef.current.selectionExplicit)showSearchResults();
     if(!value.trim()&&!navigationRef.current.selected)navigate({selectionExplicit:false},{replace:true});
     setQuery(value);
   };

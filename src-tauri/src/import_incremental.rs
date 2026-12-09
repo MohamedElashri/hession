@@ -177,13 +177,7 @@ impl Summary {
             self.cwd = record.context.cwd.clone();
         }
         if self.title.is_none() && record.role.as_deref() == Some("user") {
-            let title = record.body.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !title.is_empty()
-                && !title.to_lowercase().contains("environment context")
-                && !title.contains("<environment_context>")
-            {
-                self.title = Some(title.chars().take(130).collect());
-            }
+            self.title = inferred_prompt_title(&record.body);
         }
         if let Some(time) = &record.occurred_at {
             if self.start.as_ref().is_none_or(|t| time < t) {

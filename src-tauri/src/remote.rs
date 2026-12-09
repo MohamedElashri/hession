@@ -171,6 +171,29 @@ pub fn to_mirror(host: &str, remote: &str) -> PathBuf {
     mirror_root(host).join(remote.trim_start_matches('/'))
 }
 
+/// Locate the former internal URI solely for matching persisted database rows.
+pub(crate) fn legacy_mirror_uri(uri: &str, host: &str) -> Option<String> {
+    let (family, relative_path) = uri.split_once("://")?;
+    let relative_path = Path::new(relative_path)
+        .strip_prefix(mirror_root(host))
+        .ok()?;
+    let directory: String = host
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || "._-@".contains(character) {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = remotes_dir()
+        .join(directory)
+        .join("root")
+        .join(relative_path);
+    Some(format!("{family}://{}", path.to_str()?))
+}
+
 /// `(host, remote absolute path)` when `path` lies inside a host mirror.
 pub fn from_mirror(path: &Path) -> Option<(String, String)> {
     let rest = path.strip_prefix(remotes_dir()).ok()?;

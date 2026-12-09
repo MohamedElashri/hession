@@ -179,7 +179,7 @@ def seed(root, env):
             "content": [{"type": "input_text" if role == "user" else "output_text", "text": content}]})
 
     records = [codex_line(0, "session_meta", {"id": "session-feature-codex", "cwd": str(worktree), "gitBranch": branch}),
-               message(1, "user", "Native fixture Codex long history"),
+               message(1, "user", "Native fixture Codex long history<environment_context>synthetic private provider context</environment_context>"),
                message(2, "assistant", "![Transcript image](https://example.invalid/transcript.png)\n\nAuthorization: Basic synthetic-private-value")]
     records += [message(i, "assistant", f"Synthetic transcript record {i}") for i in range(3, 128)]
     records += [codex_line(130, "response_item", {"type": "function_call", "name": "Bash",
@@ -195,6 +195,8 @@ def seed(root, env):
     ]:
         lines = []
         for index, role, body in [(0, "user", title), (1, "assistant", "Latest Claude response for " + filename)]:
+            if filename == "matched" and role == "user":
+                body = f"<system-reminder>synthetic private preview context</system-reminder><USER_REQUEST>{body}</USER_REQUEST>"
             lines.append({"type": role, "sessionId": filename, "uuid": f"{filename}-{index}", "cwd": str(cwd),
                 "gitBranch": ref, "timestamp": (now + timedelta(seconds=index)).isoformat(),
                 "message": {"role": role, "content": [{"type": "text", "text": body}]}})
@@ -229,6 +231,7 @@ def check_desktop(desktop, root, codex_id):
     # WebDriver sends the actual key, including native dialog Escape.
     desktop.keys(card, "\ue00d")
     desktop.text("Latest Claude response for matched", "dialog[open]")
+    assert "synthetic private preview context" not in desktop.run("return document.querySelector('dialog[open]').innerText")
     desktop.keys(desktop.find("dialog[open] button"), "\ue00c")
     wait_for(lambda: not desktop.run("return !!document.querySelector('dialog[open]')"), "Quick Look to close")
     assert desktop.run("return document.activeElement?.textContent.includes('Native fixture Claude matching branch');")
@@ -277,7 +280,10 @@ def check_desktop(desktop, root, codex_id):
     desktop.click("Clear search")
     desktop.click("Session visibility", ".toolbar button")
     desktop.click("Active sessions", ".filter-menu-item")
-    desktop.click("Native fixture Codex long history", '[data-session-list] .session-card')
+    if not desktop.run("return document.querySelector('.detail-title-row h2')?.textContent === 'Native fixture Codex long history';"):
+        desktop.click("Native fixture Codex long history", '[data-session-list] .session-card')
+    if not desktop.find("#session-note", optional=True, enabled=False):
+        desktop.click("Session details")
     desktop.click("Archive session")
     desktop.text("Session archived.")
     wait_for(lambda: desktop.find('[data-session-list] .session-card', "Native fixture Codex long history", optional=True) is None,
@@ -318,6 +324,7 @@ def check_desktop(desktop, root, codex_id):
     markup = private.read_text()
     assert "&lt;script&gt;" in markup and "<script" not in markup and "🦀" in markup
     assert "synthetic-private-value" not in markup
+    assert "synthetic private provider context" not in markup
     assert "synthetic tool output marker" not in markup and "Keep this human note private" not in markup
     assert "synthetic tool output marker" in with_tools.read_text()
     assert "synthetic command marker" in with_tools.read_text()
@@ -325,6 +332,16 @@ def check_desktop(desktop, root, codex_id):
     native_export(desktop, codex_id, private, True, expect_error=True)
     assert private.read_text() == markup
     print("PASS offline HTML privacy controls, inert transcript markup, Unicode, and no-clobber", flush=True)
+
+    preview = desktop.invoke("preview_saved_data", {"filters": {}})
+    backup = root / "library-backup.sqlite"
+    request = {"filters": {}, "path": str(backup), "expectedToken": preview["token"]}
+    assert desktop.invoke("export_saved_data", request)["sessions"] == 4
+    assert desktop.invoke("preview_data_import", {"filters": {}, "path": str(backup)})["matchingSessions"] == 4
+    original_backup = backup.read_bytes()
+    assert "already exists" in desktop.invoke("export_saved_data", request, expect_error=True)
+    assert backup.read_bytes() == original_backup
+    print("PASS backup provenance and publication through native IPC", flush=True)
 
 
 def main():
@@ -356,6 +373,7 @@ def main():
                 desktop = Desktop(binary, free_port(), free_port(), env, log)
                 try:
                     check_desktop(desktop, root, codex_id)
+                    earlier_snapshot = desktop.invoke("get_session", {"id": str(codex_id), "limit": "1"})
                 except BaseException:
                     print(desktop.run("""
                         return { url:location.href, title:document.title, page:document.body?.innerText.slice(0,1400),
@@ -372,6 +390,9 @@ def main():
                 subprocess.run(index, env=env, check=True, stdout=subprocess.DEVNULL, timeout=20)
                 desktop = Desktop(binary, free_port(), free_port(), env, log)
                 try:
+                    stale_export = root / "stale.html"
+                    native_export(desktop, codex_id, stale_export, False, expect_error=True, snapshot=earlier_snapshot)
+                    assert not stale_export.exists()
                     desktop.click("Message bookmarks", '.nav-primary button')
                     desktop.text("Decision at the end", "dialog[open]")
                     desktop.click("Decision at the end", '.message-bookmark-open')
@@ -391,6 +412,22 @@ def main():
                     desktop.click("Remove bookmark")
                     desktop.text("Use the bookmark icon", 'dialog[open]')
                     print("PASS deleted source entry reports a stale bookmark without jumping to another message", flush=True)
+                    desktop.click("Close message bookmarks", "dialog[open] button")
+                    marker = "A large readable entry. "
+                    large_body = marker + "x" * (4 * 1024 * 1024)
+                    write_history(codex, records[:-1] + [message(133, "assistant", large_body),
+                        message(134, "assistant", "Reading continues after the large entry")])
+                    subprocess.run(index, env=env, check=True, stdout=subprocess.DEVNULL, timeout=30)
+                    page = desktop.invoke("get_session", {"id": str(codex_id), "limit": "100", "page": "last"})
+                    deferred = next(entry for entry in page["entries"] if entry.get("deferred"))
+                    assert any("Reading continues" in str(entry.get("parts")) for entry in page["entries"])
+                    length = desktop.command("POST", "/execute/async", {"script": """
+                        const [sessionId,entryId,readToken,done] = arguments;
+                        window.__TAURI_INTERNALS__.invoke("read_transcript_entry", {sessionId,entryId,readToken}).then(
+                          entry => done(entry.parts[0].text.length), () => done(-1));
+                    """, "args": [codex_id, deferred["id"], page["readToken"]]})
+                    assert length == len(large_body)
+                    print("PASS large transcript entries defer across native IPC and load individually", flush=True)
                 finally:
                     desktop.close()
             except BaseException:

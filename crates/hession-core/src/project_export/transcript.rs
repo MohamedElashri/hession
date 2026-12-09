@@ -220,6 +220,17 @@ fn metadata(
             .map(Value::String)
             .unwrap_or(Value::Null);
     }
+    if !include_tags {
+        if let Some(title) = value["title"].as_str() {
+            let projected = crate::prompt_projection::user_text(title);
+            let title = projected.trim();
+            value["title"] = if title.is_empty() {
+                Value::Null
+            } else {
+                json!(title)
+            };
+        }
+    }
     if include_tags {
         let mut tags=work.conn.prepare(&format!("SELECT {} AS export_label FROM session_tag NOT INDEXED WHERE session_id=? ORDER BY export_label COLLATE BINARY LIMIT 101",Metadata::Tag.sql()))?;
         let tags = tags

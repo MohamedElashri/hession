@@ -139,7 +139,7 @@ fn quick_look(conn: &Connection, id: i64) -> Result<Value, String> {
         .map_err(|error| error.to_string())?
         .ok_or("Session not found")?;
     Ok(json!({
-        "title": title,
+        "title": title.map(|title| hession_core::prompt_projection::user_text(&title).trim().to_owned()).filter(|title| !title.is_empty()),
         "firstPrompt": preview_text(conn, id, "user", "ASC")?,
         "latestReply": preview_text(conn, id, "assistant", "DESC")?,
     }))

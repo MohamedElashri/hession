@@ -142,7 +142,7 @@ export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onH
           {(settings.workspaces || []).map(workspace => <label className="settings-switch" key={workspace.path}>
             <input type="checkbox" checked={scope.includes(workspace.path)} onChange={event => {
               setScope(value => event.target.checked ? [...value, workspace.path] : value.filter(path => path !== workspace.path)); setPreview(null);
-            }}/><span>{workspace.path} <small>({workspace.count} sessions)</small></span>
+            }}/><span>{workspace.label || workspace.path} <small>({workspace.count} sessions)</small></span>
           </label>)}
           {!settings.workspaces?.length && <p className="terminal-settings-hint">No imported workspaces yet. Refresh histories before selecting uploads.</p>}
         </div>

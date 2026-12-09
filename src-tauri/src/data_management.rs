@@ -110,10 +110,10 @@ fn insert(conn: &Connection, table: &str, row: &Row) -> Result<i64, String> {
         .collect::<Vec<_>>()
         .join(",");
     let placeholders = vec!["?"; names.len()].join(",");
-    sql(conn.execute(
-        &format!("INSERT INTO \"{table}\" ({fields}) VALUES ({placeholders})"),
-        params_from_iter(names.iter().map(|n| &row[*n])),
-    ))?;
+    let mut statement = sql(conn.prepare_cached(&format!(
+        "INSERT INTO \"{table}\" ({fields}) VALUES ({placeholders})"
+    )))?;
+    sql(statement.execute(params_from_iter(names.iter().map(|name| &row[*name]))))?;
     Ok(conn.last_insert_rowid())
 }
 
@@ -511,10 +511,13 @@ pub async fn export_saved_data(
     let database = path_of(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = sync::acquire_data_management_for(&database)?;
-        let conn = open(&database)?;
-        let _writer = crate::db::user_write(&conn).map_err(|e| e.to_string())?;
         let destination = PathBuf::from(path);
         different_file(&destination, &database)?;
+        if destination.symlink_metadata().is_ok() {
+            return Err("The backup file already exists. Choose a new filename.".into());
+        }
+        let conn = open(&database)?;
+        let _writer = crate::db::user_write(&conn).map_err(|e| e.to_string())?;
         let parent = destination.parent().ok_or("Invalid backup path")?;
         let temp = tempfile::Builder::new()
             .prefix(&format!(".{}-backup-", crate::brand::SLUG))
@@ -798,7 +801,14 @@ pub async fn import_saved_data(
                 replaced += 1;
             } else { inserted += 1; }
             remap(&mut row, "agent_id", "agent", &maps)?;
-            remap(&mut row, "workspace_id", "workspace", &maps)?;
+            let uri = text(&row, "source_uri")?;
+            if uri.starts_with("hession-sync://") {
+                let cwd = match row.get("cwd") { Some(Value::Text(path)) => Some(path.as_str()), _ => None };
+                let workspace = db::restore_synced_workspace(&tx, uri, cwd).map_err(|error| error.to_string())?;
+                row.insert("workspace_id".into(), workspace.map_or(Value::Null, Value::Integer));
+            } else {
+                remap(&mut row, "workspace_id", "workspace", &maps)?;
+            }
             let family: String = sql(tx.query_row("SELECT family FROM agent WHERE id=?", [integer(&row, "agent_id")?], |r| r.get(0)))?;
             if !row.contains_key("is_subagent") {
                 let metadata = match row.get("raw_metadata_json") {
@@ -942,6 +952,40 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO entry(id,session_id,ordinal,kind,search_text) VALUES(1,1,0,'message','Original text')",[]).unwrap();
         conn
+    }
+
+    #[test]
+    fn backup_matching_requires_a_compatible_source_identity() {
+        let source = library();
+        let destination = library();
+        source
+            .execute(
+                "UPDATE session SET external_id='native-id',host='workstation-b' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        destination
+            .execute(
+                "UPDATE session SET external_id='native-id',host='workstation-a' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        visit_rows(&source, "session", "WHERE id=1", |row| {
+            assert!(matching_session(&destination, &source, &row).is_err());
+            Ok(())
+        })
+        .unwrap();
+        source
+            .execute(
+                "UPDATE session SET source_uri='backup://another' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        visit_rows(&source, "session", "WHERE id=1", |row| {
+            assert_eq!(matching_session(&destination, &source, &row)?, None);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

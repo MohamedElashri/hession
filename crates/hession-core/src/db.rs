@@ -860,7 +860,7 @@ pub fn get_or_create_synced_workspace(
     writer: &str,
     cwd: &str,
 ) -> Result<Option<i64>> {
-    synced_workspace(conn, &["writer", vault, writer, cwd], cwd)
+    synced_workspace(conn, "writer", &[vault, writer, cwd], cwd)
 }
 
 /// Older snapshots and backups have no locally authenticated writer.
@@ -876,10 +876,15 @@ pub fn restore_synced_workspace(
     let Some(cwd) = cwd else {
         return Ok(None);
     };
-    synced_workspace(conn, &["legacy", portable, cwd], cwd)
+    synced_workspace(conn, "legacy", &[portable, cwd], cwd)
 }
 
-fn synced_workspace(conn: &Connection, identity: &[&str], cwd: &str) -> Result<Option<i64>> {
+fn synced_workspace(
+    conn: &Connection,
+    scope: &str,
+    identity: &[&str],
+    cwd: &str,
+) -> Result<Option<i64>> {
     use sha2::{Digest, Sha256};
     if cwd.is_empty() {
         return Ok(None);
@@ -891,7 +896,7 @@ fn synced_workspace(conn: &Connection, identity: &[&str], cwd: &str) -> Result<O
     }
     upsert_workspace(
         conn,
-        &format!("{SYNC_WORKSPACE_PREFIX}{:x}", digest.finalize()),
+        &format!("{SYNC_WORKSPACE_PREFIX}{scope}/{:x}", digest.finalize()),
         cwd,
     )
 }

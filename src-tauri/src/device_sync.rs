@@ -309,9 +309,29 @@ fn path_of(state: &State<'_, AppState>) -> Result<PathBuf, String> {
 fn settings(path: &Path) -> Result<Value, String> {
     let config = load(path)?;
     let conn = db::open_db(path).map_err(|e| e.to_string())?;
-    let mut statement = sql(conn.prepare("SELECT COALESCE(w.path,s.cwd,''),COUNT(*) FROM session s LEFT JOIN workspace w ON w.id=s.workspace_id WHERE s.source_uri NOT LIKE 'hession-sync://%' GROUP BY 1 ORDER BY 1"))?;
-    let workspaces: Vec<Value> = sql(sql(statement.query_map([], |r| {
-        Ok(json!({"path":r.get::<_,String>(0)?,"count":r.get::<_,i64>(1)?}))
+    let mut statement = sql(conn.prepare(
+        "SELECT COALESCE(w.path,s.cwd,''),COUNT(*),
+             CASE WHEN w.path GLOB 'hession-sync-workspace://*'
+                  THEN min(s.cwd) ELSE NULL END
+         FROM session s LEFT JOIN workspace w ON w.id=s.workspace_id
+         WHERE s.source_uri NOT LIKE 'hession-sync://%' OR w.path GLOB 'hession-sync-workspace://writer/*'
+         GROUP BY 1 ORDER BY coalesce(min(s.cwd),w.path),w.path"
+    ))?;
+    let workspaces: Vec<Value> = sql(sql(statement.query_map([], |row| {
+        let path: String = row.get(0)?;
+        let recorded: Option<String> = row.get(2)?;
+        let label = recorded.map(|recorded| {
+            format!(
+                "{recorded} (synced copy {})",
+                path.rsplit('/')
+                    .next()
+                    .unwrap_or(&path)
+                    .chars()
+                    .take(8)
+                    .collect::<String>()
+            )
+        });
+        Ok(json!({"path":path,"count":row.get::<_,i64>(1)?,"label":label}))
     }))?
     .collect())?;
     let has_quarantine: bool = sql(conn.query_row(
@@ -1268,12 +1288,25 @@ fn apply_snapshot_from(
         |r| r.get(0),
     ))?;
     if known {
-        let workspace =
-            db::get_or_create_synced_workspace(conn, vault_id, writer, &value.content.cwd)
-                .map_err(|error| error.to_string())?;
-        sql(conn.execute("UPDATE session SET workspace_id=?1 WHERE source_uri=?2 AND EXISTS(
-            SELECT 1 FROM replication_identity i WHERE i.local_session_id=session.id AND i.head_revision=?3)",
-            params![workspace, format!("hession-sync://{}/{}", value.session_id, value.revision_id), value.revision_id]))?;
+        let uri = format!("hession-sync://{}/{}", value.session_id, value.revision_id);
+        let legacy: Option<i64> = sql(conn
+            .query_row(
+                "SELECT s.id FROM session s JOIN workspace w ON w.id=s.workspace_id
+             JOIN replication_identity i ON i.local_session_id=s.id AND i.head_revision=?1
+             WHERE s.source_uri=?2 AND w.path GLOB 'hession-sync-workspace://legacy/*'",
+                params![value.revision_id, uri],
+                |row| row.get(0),
+            )
+            .optional())?;
+        if let Some(id) = legacy {
+            let workspace =
+                db::get_or_create_synced_workspace(conn, vault_id, writer, &value.content.cwd)
+                    .map_err(|error| error.to_string())?;
+            sql(conn.execute(
+                "UPDATE session SET workspace_id=?1 WHERE id=?2",
+                params![workspace, id],
+            ))?;
+        }
         return Ok(());
     }
     let equal: Option<i64> = sql(conn.query_row("SELECT i.local_session_id FROM replication_identity i JOIN session s ON s.id=i.local_session_id WHERE i.portable_id=? AND i.digest=? LIMIT 1",params![value.session_id,digest],|r|r.get(0)).optional())?;
@@ -2844,7 +2877,7 @@ mod tests {
         .unwrap();
         let second:Enrollment=response(http.post(format!("{}/v1/devices/join",server.url)).json(&json!({"deviceId":"desktop","deviceName":"Desktop","invitation":invitation["invitation"]})).send()).unwrap();
         let path_b = dir.path().join("b/library.sqlite");
-        let (config_b, secrets_b) = config_for(&path_b, &server.url, second, &key);
+        let (mut config_b, secrets_b) = config_for(&path_b, &server.url, second, &key);
         transfer(&path_b, &config_b, &secrets_b).unwrap();
         let conn_b = db::open_db(&path_b).unwrap();
         let id_b: i64 = conn_b
@@ -2886,6 +2919,14 @@ mod tests {
             1,
             "downloaded content must not echo-upload"
         );
+        // The downloaded workspace needs its own explicit upload consent.
+        let synced_scope = settings(&path_b).unwrap()["workspaces"][0]["path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(synced_scope, "/work/project");
+        config_b.scope = vec![synced_scope];
+        save(&path_b, &config_b).unwrap();
         let conn_a = db::open_db(&path_a).unwrap();
         append(&conn_a, id_a, 5, "user", "Laptop continued offline.");
         append(&conn_b, id_b, 5, "user", "Desktop continued offline.");
@@ -3245,8 +3286,8 @@ mod tests {
             );
         }
 
-        // Authentication failure rolls back the page cursor and cannot create
-        // a transcript, even for an authenticated writer's malformed record.
+        // A damaged record advances the checkpoint with a durable rejection.
+        // It must never create a transcript.
         let cursor_before: i64 = conn_b
             .query_row(
                 "SELECT cursor FROM replication_checkpoint WHERE vault_id=?",
@@ -3256,7 +3297,10 @@ mod tests {
             .unwrap();
         let malicious:Value=response(http.post(format!("{}/v1/records",server.url)).bearer_auth(&secrets_a.device_token).json(&json!({"records":[{"id":"malformed-record","deviceId":config_a.device_id,"keyEpoch":1,"payload":"bm90LWFuLWVudmVsb3Bl"}]})).send()).unwrap();
         assert_eq!(malicious["accepted"], 1);
-        assert!(transfer(&path_b, &config_b, &secrets_b).is_err());
+        let sessions_before: i64 = conn_b
+            .query_row("SELECT COUNT(*) FROM session", [], |row| row.get(0))
+            .unwrap();
+        transfer(&path_b, &replay, &secrets_b).unwrap();
         assert_eq!(
             conn_b
                 .query_row(
@@ -3265,7 +3309,15 @@ mod tests {
                     |r| r.get::<_, i64>(0)
                 )
                 .unwrap(),
-            cursor_before
+            cursor_before + 1
+        );
+        assert_eq!(settings(&path_b).unwrap()["rejectedRecords"], 1);
+        assert_eq!(
+            conn_b
+                .query_row("SELECT COUNT(*) FROM session", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            sessions_before
         );
     }
     #[test]
