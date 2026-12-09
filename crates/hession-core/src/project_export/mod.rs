@@ -304,6 +304,18 @@ fn open(
     limits.validate()?;
     cancel.check()?;
     let mut conn = db::open_read_only(library.path())?;
+    configure_metadata_bounds(&conn)?;
+    conn.query_row("SELECT CASE WHEN coalesce(octet_length(identity),0)<=4096 AND typeof(revision)='integer' THEN 1 ELSE _hession_export_metadata_limit_v1() END FROM library_revision WHERE id=1",[],|r|r.get::<_,i64>(0))?;
+    let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
+    let interrupt = cancel.clone();
+    conn.progress_handler(
+        10_000,
+        Some(move || interrupt.is_cancelled() || Instant::now() >= deadline),
+    )?;
+    Ok((conn, deadline))
+}
+
+fn configure_metadata_bounds(conn: &Connection) -> Result<(), ExportError> {
     // Only a numeric/zero-argument error branch reaches this function. CASE
     // must measure a direct column before SQLite can load its text payload.
     conn.create_scalar_function(
@@ -317,14 +329,7 @@ fn open(
             )))
         },
     )?;
-    conn.query_row("SELECT CASE WHEN coalesce(octet_length(identity),0)<=4096 AND typeof(revision)='integer' THEN 1 ELSE _hession_export_metadata_limit_v1() END FROM library_revision WHERE id=1",[],|r|r.get::<_,i64>(0))?;
-    let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
-    let interrupt = cancel.clone();
-    conn.progress_handler(
-        10_000,
-        Some(move || interrupt.is_cancelled() || Instant::now() >= deadline),
-    )?;
-    Ok((conn, deadline))
+    Ok(())
 }
 fn normalize_error<T>(
     result: Result<T, ExportError>,
@@ -362,6 +367,85 @@ impl Write for HashOutput<'_> {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+struct HtmlOutput<'a, W> {
+    output: W,
+    remaining: u64,
+    work: &'a Work<'a>,
+}
+
+impl<W: Write> Write for HtmlOutput<'_, W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.work.check().map_err(io::Error::other)?;
+        if data.len() as u64 > self.remaining {
+            return Err(io::Error::other("HTML transcript exceeds the 64 MiB limit"));
+        }
+        let count = self.output.write(data)?;
+        self.remaining -= count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.work.check().map_err(io::Error::other)?;
+        self.output.flush()
+    }
+}
+
+/// Writes the shareable HTML projection in the caller's read transaction.
+/// The caller owns the temporary file, interrupt handler and atomic publication.
+pub fn write_session_html(
+    conn: &rusqlite::Transaction<'_>,
+    session_id: i64,
+    include_tool_bodies: bool,
+    output: impl Write,
+    cancel: &ExportCancellation,
+    mut progress: impl FnMut(u64),
+) -> Result<(), ExportError> {
+    let limits = ExportLimits {
+        max_cell_bytes: 1024 * 1024,
+        ..ExportLimits::default()
+    };
+    let work = Work {
+        conn,
+        cancel,
+        limits,
+        deadline: Instant::now() + Duration::from_millis(limits.timeout_ms),
+    };
+    work.check()?;
+    configure_metadata_bounds(conn)?;
+    let options = ExportOptions {
+        include_tool_bodies,
+        ..ExportOptions::default()
+    };
+    let mut privacy = Sanitizer::new(&options);
+    let mut output = HtmlOutput {
+        output,
+        remaining: limits.max_member_bytes,
+        work: &work,
+    };
+    let exported_at = conn.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let result = transcript::write_transcript(
+        &work,
+        session_id,
+        "",
+        transcript::TranscriptStyle {
+            format: "html",
+            exported_at: &exported_at,
+            progress: Some(&mut progress),
+        },
+        &mut output,
+        &mut privacy,
+        None,
+    );
+    match normalize_error(result, cancel) {
+        Err(ExportError::Sql(rusqlite::Error::QueryReturnedNoRows)) => Err(ExportError::Invalid(
+            "The selected session is no longer available".into(),
+        )),
+        other => other.map(|_| ()),
     }
 }
 
@@ -444,6 +528,7 @@ pub fn prepare(
                         transcript::TranscriptStyle {
                             format: "json",
                             exported_at: "",
+                            progress: None,
                         },
                         &mut buffered,
                         &mut privacy,

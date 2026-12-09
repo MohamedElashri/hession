@@ -99,6 +99,39 @@ fn background_filter_preserves_distinct_sessions_and_full_library_exports() {
 }
 
 #[test]
+fn legacy_work_link_lookup_respects_archive_scope_and_filtered_export() {
+    use hession_core::session_review::ArchiveScope;
+
+    let conn = library();
+    conn.execute_batch(
+        "INSERT INTO session_review(session_id,archived) VALUES(1,1);
+         INSERT INTO session_work_link VALUES
+           (1,'https://github.com/org/project/pull/42'),
+           (2,'https://github.com/org/project/pull/42'),
+           (3,'https://github.com/org/project/pull/142');",
+    )
+    .unwrap();
+    let mut filters = SessionFilters {
+        q: "HTTPS://github.com/Org/Project/pull/0042?tab=files#discussion".into(),
+        archive_scope: ArchiveScope::Active,
+        ..Default::default()
+    };
+    let active = search_sessions_from_conn(&conn, &filters, 20, 0, None).unwrap();
+    assert_eq!(active["total"], 1);
+    assert_eq!(active["sessions"][0]["id"], 2);
+    filters.archive_scope = ArchiveScope::Archived;
+    let archived = search_sessions_from_conn(&conn, &filters, 20, 0, None).unwrap();
+    assert_eq!(archived["total"], 1);
+    assert_eq!(archived["sessions"][0]["id"], 1);
+    let export = ExportRequest {
+        scope: "filtered".into(),
+        filters,
+        ..request("json")
+    };
+    assert_eq!(export_ids(&conn, &export).unwrap(), vec![1]);
+}
+
+#[test]
 fn global_search_includes_metadata_and_preserves_filters() {
     let conn = library();
     conn.execute(
@@ -419,6 +452,8 @@ fn request(format: &str) -> ExportRequest {
         session_id: Some(1),
         filters: SessionFilters::default(),
         include_stats: true,
+        include_tool_bodies: false,
+        expected_session: None,
         format: format.into(),
     }
 }
@@ -508,6 +543,8 @@ fn export_id_selection_matches_search_for_each_filter_and_sort() {
                 session_id: None,
                 filters,
                 include_stats: false,
+                include_tool_bodies: false,
+                expected_session: None,
                 format: "json".into(),
             };
             assert_eq!(export_ids(&conn, &request).unwrap(), expected);
@@ -583,6 +620,161 @@ fn streamed_export_is_atomic_and_cancellation_preserves_existing_file() {
         |_, _, _| {}
     )
     .is_err());
+}
+
+#[test]
+fn offline_html_projects_one_conversation_and_keeps_tools_opt_in() {
+    let mut conn = library();
+    conn.execute_batch(
+        "UPDATE session SET title='<em>April</em>', cwd='/home/private/project' WHERE id=1;
+         INSERT INTO entry(id,session_id,ordinal,kind,role,search_text,payload_json) VALUES
+          (1,1,1,'user','user','HIDDEN SEARCH FALLBACK','HIDDEN RAW PAYLOAD'),
+          (2,1,2,'thinking','assistant','private thinking',NULL),
+          (3,1,3,'message','system','system context',NULL),
+          (4,1,4,'assistant','assistant','',NULL),
+          (5,2,1,'user','user','DIFFERENT SESSION',NULL);
+         INSERT INTO content_part(entry_id,ordinal,kind,text) VALUES
+          (1,1,'text','First paragraph 🌱 & <img src=x onerror=alert(1)>'),
+          (1,2,'text','password=private-value from /home/private/secret.py'),
+          (2,1,'text','HIDDEN REASONING'),(3,1,'text','HIDDEN SYSTEM'),
+          (4,1,'text','Finishing up'),(5,1,'text','DIFFERENT SESSION');
+         INSERT INTO tool_invocation(session_id,entry_id,tool_name,command_text,result_text) VALUES
+          (1,4,'Shell <strong>','python sample.py','Linked tool body'),
+          (1,NULL,'Separate tool','date','Unlinked tool body');",
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE content_part SET text=?1 WHERE entry_id=4",
+        ["Finishing up\n```python\nprint(\"🐛 <&>\")\n```\nDone"],
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    for include_tool_bodies in [false, true] {
+        let mut bytes = Vec::new();
+        let mut progress = Vec::new();
+        write_export(
+            &tx,
+            &ExportRequest {
+                include_tool_bodies,
+                ..request("html")
+            },
+            &mut bytes,
+            &ExportJob::default(),
+            |done, _, entries| {
+                // The native callback may receive progress over IPC with these same values.
+                progress.push((done, entries));
+            },
+        )
+        .unwrap();
+        let html = String::from_utf8(bytes).unwrap();
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("default-src 'none'"));
+        assert!(html.contains("First paragraph 🌱 &amp; &lt;img src=x onerror=alert(1)&gt;"));
+        assert!(html.contains("<pre><code>print(\"🐛 &lt;&amp;&gt;\")\n</code></pre>"));
+        assert!(html.contains("[REDACTED_SECRET]"));
+        assert!(html.contains("[OMITTED_ABSOLUTE_PATH]"));
+        for forbidden in [
+            "<img",
+            "<script",
+            "DIFFERENT SESSION",
+            "HIDDEN",
+            "private-value",
+            "/home/private",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "Unexpected field in HTML: {forbidden}"
+            );
+        }
+        assert_eq!(
+            html.contains("<details><summary>Shell &lt;strong&gt;"),
+            include_tool_bodies
+        );
+        assert_eq!(html.contains("Linked tool body"), include_tool_bodies);
+        assert_eq!(html.contains("Unlinked tool body"), include_tool_bodies);
+        assert_eq!(progress.first(), Some(&(0, 0)));
+        assert_eq!(progress.last().unwrap().0, 1);
+    }
+}
+
+#[test]
+fn offline_html_drops_partial_writes_and_never_replaces_a_destination() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("sessions.sqlite");
+    let conn = db::open_db(&database).unwrap();
+    conn.execute_batch(
+        "INSERT INTO agent(id,family,product) VALUES(1,'claude','Claude Code');
+         INSERT INTO session(id,agent_id,source_uri) VALUES(1,1,'test://1');
+         INSERT INTO entry(id,session_id,ordinal,kind,role) VALUES(1,1,1,'user','user');
+         INSERT INTO content_part(entry_id,ordinal,kind,text) VALUES(1,1,'text','Hello');",
+    )
+    .unwrap();
+    let target = directory.path().join("export.html");
+    let job = ExportJob::default();
+    assert!(save_streamed_export(
+        &database,
+        &target,
+        &request("html"),
+        &job,
+        |_, _, entries| {
+            if entries > 0 {
+                job.html_cancel.cancel();
+            }
+        }
+    )
+    .unwrap_err()
+    .contains("cancelled"));
+    assert!(!target.exists());
+
+    let job = ExportJob::default();
+    assert!(
+        save_streamed_export(&database, &target, &request("html"), &job, |done, _, _| {
+            if done == 1 {
+                std::fs::write(&target, "original").unwrap();
+            }
+        })
+        .unwrap_err()
+        .contains("already exists")
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+
+    std::fs::remove_file(&target).unwrap();
+    std::os::unix::fs::symlink(&database, &target).unwrap();
+    assert!(save_streamed_export(
+        &database,
+        &target,
+        &request("html"),
+        &ExportJob::default(),
+        |_, _, _| {}
+    )
+    .unwrap_err()
+    .contains("already exists"));
+    assert!(target.is_symlink());
+    std::fs::remove_file(&target).unwrap();
+    let wrong_source = ExportRequest {
+        expected_session: Some(ExportSessionIdentity {
+            source_uri: "test://1".into(),
+            external_id: Some("stale-native-id".into()),
+        }),
+        ..request("html")
+    };
+    assert!(save_streamed_export(
+        &database,
+        &target,
+        &wrong_source,
+        &ExportJob::default(),
+        |_, _, _| {}
+    )
+    .unwrap_err()
+    .contains("selected session changed"));
+    assert!(!target.exists());
+    assert!(!std::fs::read_dir(directory.path())
+        .unwrap()
+        .any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("-export-")));
 }
 
 #[test]

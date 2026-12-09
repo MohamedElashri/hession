@@ -1,0 +1,25 @@
+.message-bookmarks-dialog { width: min(510px, calc(100vw - 32px)); }
+.message-bookmarks-dialog .export-heading h2 { display: flex; align-items: center; gap: 8px; }
+.message-bookmarks-dialog p { margin: 0 0 12px; }
+.message-bookmark-form { display: grid; gap: 8px; }
+.message-bookmark-form label span { color: var(--text-3); font-weight: normal; }
+.message-bookmark-form input {
+  min-width: 0; padding: 7px 10px; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.message-bookmark-form .data-actions { flex-wrap: wrap; }
+.message-bookmark-list { display: grid; gap: 5px; list-style: none; padding: 0; margin: 0 0 12px; }
+.message-bookmark-list:empty { display: none; }
+.message-bookmark-list li { display: flex; align-items: center; gap: 5px; padding: 3px; border-bottom: 1px solid var(--border); }
+.message-bookmark-open { display: grid; flex: 1; min-width: 0; text-align: left; padding: 6px; gap: 3px; border-radius: var(--radius-sm); }
+.message-bookmark-open:hover { background: var(--hover); }
+.message-bookmark-open strong, .message-bookmark-open span { overflow-wrap: anywhere; }
+.message-bookmark-open span { color: var(--text-3); font-size: var(--text-xs); }
+.message-bookmark-error { color: var(--danger); }
+.message-bookmark-button { width: 26px; height: 26px; flex: none; color: var(--text-3); }
+.message-expander { display: flex; align-items: center; text-align: left; gap: 8px; flex: 1; min-width: 0; }
+.message-expander .message-collapse-chevron { margin-left: auto; flex: none; }
+.message-copy-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
+.reply-text.has-message-bookmark { padding-right: 56px; }
+.reply-text .message-copy-actions { position: absolute; top: 0; right: 0; }
+.reply-text .message-copy-actions .copy-entry { opacity: .65; }

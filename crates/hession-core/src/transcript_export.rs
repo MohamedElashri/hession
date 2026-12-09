@@ -1,4 +1,6 @@
-//! Shared streaming Markdown/JSON formatter, extracted without changing legacy output.
+//! Shared streaming transcript formatters.
+mod html;
+
 use serde_json::Value;
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -6,6 +8,7 @@ use std::io::{self, Write};
 pub struct ExportWriter<W> {
     output: W,
     json: bool,
+    html: bool,
     first_session: bool,
     first_entry: bool,
     first_tool: bool,
@@ -72,6 +75,7 @@ impl<W: Write> ExportWriter<W> {
         Self {
             output,
             json: format == "json",
+            html: format == "html",
             first_session: true,
             first_entry: true,
             first_tool: true,
@@ -88,6 +92,9 @@ impl<W: Write> ExportWriter<W> {
     }
 
     pub fn begin(&mut self, scope: &str, exported_at: &str, count: usize) -> io::Result<()> {
+        if self.html {
+            return html::begin(&mut self.output, exported_at);
+        }
         if self.json {
             self.output
                 .write_all(b"{\"schemaVersion\":1,\"exportedAt\":")?;
@@ -112,6 +119,9 @@ impl<W: Write> ExportWriter<W> {
     pub fn session(&mut self, session: &Value, stats: Option<&Value>) -> io::Result<()> {
         self.first_entry = true;
         self.first_tool = true;
+        if self.html {
+            return html::session(&mut self.output, session);
+        }
         if self.json {
             if !self.first_session {
                 self.output.write_all(b",")?;
@@ -192,6 +202,12 @@ impl<W: Write> ExportWriter<W> {
     }
 
     pub fn entry(&mut self, entry: &Value) -> io::Result<()> {
+        if self.html {
+            if html::entry(&mut self.output, entry)? {
+                self.first_entry = false;
+            }
+            return Ok(());
+        }
         if self.json {
             if !self.first_entry {
                 self.output.write_all(b",")?;
@@ -329,6 +345,14 @@ impl<W: Write> ExportWriter<W> {
     }
 
     pub fn unlinked_tool(&mut self, tool: &Value) -> io::Result<()> {
+        if self.html {
+            if self.first_tool {
+                self.first_tool = false;
+                self.output
+                    .write_all(b"<h2>Additional tool activity</h2>\n")?;
+            }
+            return html::tool(&mut self.output, tool);
+        }
         if self.json {
             if !self.first_tool {
                 self.output.write_all(b",")?;
@@ -347,6 +371,10 @@ impl<W: Write> ExportWriter<W> {
     }
 
     pub fn end_session(&mut self) -> io::Result<()> {
+        if self.html && self.first_entry && self.first_tool {
+            self.output
+                .write_all(b"<p>No exportable messages were recorded.</p>\n")?;
+        }
         if self.json {
             self.output.write_all(b"]}")?;
         }
@@ -354,8 +382,13 @@ impl<W: Write> ExportWriter<W> {
     }
 
     pub fn finish(mut self) -> io::Result<W> {
-        self.output
-            .write_all(if self.json { b"]}\n" } else { b"\n" })?;
+        self.output.write_all(if self.html {
+            b"</main></body></html>\n"
+        } else if self.json {
+            b"]}\n"
+        } else {
+            b"\n"
+        })?;
         Ok(self.output)
     }
 }

@@ -93,6 +93,55 @@ history stays available while a host is offline or removes its original files.
   use Legacy search; developer queries support selected-session or whole-library
   exports until shared project export selection is available.
 
+### Return to a search or message
+
+- **Saved searches** stores the query, search mode, sorting, and filters on this
+  device. Open it from the search toolbar or the command palette. Run a saved
+  search by name, or edit its name and optionally replace its filters with the
+  current search. Each run searches the current library.
+- Press **Space** on a focused session result, or choose its **Quick Look**
+  button, to see the first recorded prompt and latest recorded agent reply.
+  **Escape** closes the preview and returns focus to the result. Choose
+  **Open session** to open the full transcript.
+- Use the bookmark icon beside a message and optionally give it a label.
+  **Message bookmarks** in the sidebar and command palette opens the saved
+  list. Select a bookmark to jump to its message in **Full log**. You can edit
+  or remove a bookmark from the list even if a source rewrite removed its
+  original message.
+
+### Organize sessions
+
+- Open **Session details** above the transcript to save a note, attach a
+  work link, or archive the session. Work links support GitHub.com pull
+  requests and issues and GitLab merge requests and issues. Paste the HTTPS
+  URL into session search or choose **Find sessions linked to this URL** to
+  find all sessions with that attachment. Select the link itself to open it
+  in your browser.
+- If continuation is enabled, **Use note in handoff** puts your note into the
+  editable handoff preview for review.
+- **Archive session** removes the session from the default list. Use
+  **Session visibility** to include archived sessions or view only archived
+  sessions. Open an archived session and choose **Restore session** to return
+  it to the active list.
+- Select the recorded branch below a session title to find other sessions on
+  that branch in the same recorded workspace. Matching uses the recorded
+  workspace identity, so worktrees and SSH hosts with similar paths remain
+  distinct.
+
+Session notes, work links, archive status, and message bookmarks are local
+library metadata included in SQLite backups. Private device sync transfers
+the session history and its supported metadata as described in
+[Private device sync](#private-device-sync).
+
+### Export a transcript as offline HTML
+
+Choose **Export this session** and set **Format** to **Offline HTML**. The
+file opens directly in a browser and masks common secret patterns and absolute
+paths. It includes prompts and replies by default. Select **Include tool
+commands, arguments and output** to include collapsible tool activity. Review
+the file before sharing it because it contains transcript text. Choose a new
+filename to save a second export.
+
 ## Live local activity
 
 **Live** passively shows locally recorded sessions and their latest events. Filter

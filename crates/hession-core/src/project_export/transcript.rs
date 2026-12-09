@@ -210,6 +210,7 @@ fn metadata(
     id: i64,
     portable: &str,
     privacy: &mut Sanitizer<'_>,
+    include_tags: bool,
 ) -> Result<Value, ExportError> {
     let (family,product,starred):(String,String,bool)=work.conn.query_row(&format!("SELECT {},{},coalesce((SELECT starred FROM session_annotation WHERE session_id=s.id),0) FROM session s CROSS JOIN agent a ON a.id=s.agent_id WHERE s.id=?",Metadata::Family.sql(),Metadata::Product.sql()),[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let mut value =
@@ -219,14 +220,16 @@ fn metadata(
             .map(Value::String)
             .unwrap_or(Value::Null);
     }
-    let mut tags=work.conn.prepare(&format!("SELECT {} AS export_label FROM session_tag NOT INDEXED WHERE session_id=? ORDER BY export_label COLLATE BINARY LIMIT 101",Metadata::Tag.sql()))?;
-    let tags = tags
-        .query_map([id], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    if tags.len() > 100 {
-        return Err(ExportError::Limit("session tag count"));
+    if include_tags {
+        let mut tags=work.conn.prepare(&format!("SELECT {} AS export_label FROM session_tag NOT INDEXED WHERE session_id=? ORDER BY export_label COLLATE BINARY LIMIT 101",Metadata::Tag.sql()))?;
+        let tags = tags
+            .query_map([id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if tags.len() > 100 {
+            return Err(ExportError::Limit("session tag count"));
+        }
+        value["tags"] = serde_json::to_value(tags)?;
     }
-    value["tags"] = serde_json::to_value(tags)?;
     if privacy.options.include_absolute_paths {
         for name in ["cwd", "host"] {
             value[name] = cell(work, "session", name, id, work.limits.max_cell_bytes)?
@@ -243,13 +246,17 @@ fn metadata(
 fn tool(
     work: &Work<'_>,
     session_id: i64,
-    portable: &str,
+    portable: Option<&str>,
     id: i64,
     privacy: &mut Sanitizer<'_>,
     remaining: &mut usize,
 ) -> Result<Value, ExportError> {
     let (name,status,exit,ordinal):(String,Option<String>,Option<i64>,Option<i64>)=work.conn.query_row(&format!("SELECT {},{},{},{} FROM tool_invocation t LEFT JOIN entry e ON e.id=t.entry_id AND e.session_id=t.session_id WHERE t.session_id=?1 AND t.id=?2",Metadata::ToolName.sql(),Metadata::Status.sql(),Metadata::ExitCode.sql(),Metadata::EntryOrdinal.sql()),params![session_id,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    let mut value = json!({"id":tool_id(work.conn,portable,session_id,id)?,"entry_id":ordinal.map(|o|entry_id(portable,o)),"tool_name":small(name)?,"status":status,"exit_code":exit});
+    let mut value = json!({"tool_name":small(name)?,"status":status,"exit_code":exit});
+    if let Some(portable) = portable {
+        value["id"] = serde_json::to_value(tool_id(work.conn, portable, session_id, id)?)?;
+        value["entry_id"] = serde_json::to_value(ordinal.map(|o| entry_id(portable, o)))?;
+    }
     privacy.value(&mut value)?;
     if privacy.options.include_tool_bodies {
         for column in ["command_text", "arguments_json", "result_text"] {
@@ -272,17 +279,21 @@ pub(super) struct TranscriptCounts {
 pub(super) struct TranscriptStyle<'a> {
     pub format: &'a str,
     pub exported_at: &'a str,
+    pub progress: Option<&'a mut dyn FnMut(u64)>,
 }
 pub(super) fn write_transcript(
     work: &Work<'_>,
     session_id: i64,
     portable: &str,
-    style: TranscriptStyle<'_>,
+    mut style: TranscriptStyle<'_>,
     output: &mut dyn Write,
     privacy: &mut Sanitizer<'_>,
     statistics: Option<&Value>,
 ) -> Result<TranscriptCounts, ExportError> {
     let options = privacy.options;
+    let html = style.format == "html";
+    let include_tools = !html || options.include_tool_bodies;
+    let tool_identity = (!html).then_some(portable);
     let mut writer = ExportWriter::new(output, style.format);
     writer.begin("project", style.exported_at, 1)?;
     let mut stats = statistics.cloned();
@@ -290,7 +301,7 @@ pub(super) fn write_transcript(
         privacy.value(stats)?;
     }
     writer.session(
-        &metadata(work, session_id, portable, privacy)?,
+        &metadata(work, session_id, portable, privacy, !html)?,
         stats.as_ref(),
     )?;
     let mut after = None;
@@ -401,23 +412,25 @@ pub(super) fn write_transcript(
                 }
                 parts.push(part);
             }
-            let mut tool_stmt=work.conn.prepare_cached("SELECT id FROM tool_invocation INDEXED BY tool_entry_idx WHERE session_id=?1 AND entry_id=?2 ORDER BY id LIMIT 101")?;
-            let ids = tool_stmt
-                .query_map(params![session_id, id], |r| r.get::<_, i64>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            if ids.len() > 100 {
-                return Err(ExportError::Limit("tools per entry"));
-            }
             let mut tools = Vec::new();
-            for id in ids {
-                tools.push(tool(
-                    work,
-                    session_id,
-                    portable,
-                    id,
-                    privacy,
-                    &mut remaining,
-                )?);
+            if include_tools {
+                let mut tool_stmt=work.conn.prepare_cached("SELECT id FROM tool_invocation INDEXED BY tool_entry_idx WHERE session_id=?1 AND entry_id=?2 ORDER BY id LIMIT 101")?;
+                let ids = tool_stmt
+                    .query_map(params![session_id, id], |r| r.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if ids.len() > 100 {
+                    return Err(ExportError::Limit("tools per entry"));
+                }
+                for id in ids {
+                    tools.push(tool(
+                        work,
+                        session_id,
+                        tool_identity,
+                        id,
+                        privacy,
+                        &mut remaining,
+                    )?);
+                }
             }
             if parts.is_empty() && tools.is_empty() {
                 continue;
@@ -427,25 +440,28 @@ pub(super) fn write_transcript(
             writer.entry(&entry)?;
             counts.exported += 1;
         }
+        if let Some(progress) = style.progress.as_mut() {
+            progress(counts.scanned);
+        }
     }
     writer.unlinked_tools()?;
-    let mut after = 0;
-    loop {
+    let mut after = include_tools.then_some(0);
+    while let Some(previous_id) = after {
         work.check()?;
         let mut stmt=work.conn.prepare("SELECT id FROM tool_invocation INDEXED BY tool_session_idx WHERE session_id=?1 AND entry_id IS NULL AND id>?2 ORDER BY id LIMIT 100")?;
         let ids = stmt
-            .query_map(params![session_id, after], |r| r.get::<_, i64>(0))?
+            .query_map(params![session_id, previous_id], |r| r.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         if ids.is_empty() {
             break;
         }
         for id in ids {
-            after = id;
+            after = Some(id);
             let mut remaining = work.limits.max_entry_bytes;
             writer.unlinked_tool(&tool(
                 work,
                 session_id,
-                portable,
+                tool_identity,
                 id,
                 privacy,
                 &mut remaining,
@@ -454,6 +470,9 @@ pub(super) fn write_transcript(
             if counts.scanned > work.limits.max_entries {
                 return Err(ExportError::Limit("entry and unlinked tool count"));
             }
+        }
+        if let Some(progress) = style.progress.as_mut() {
+            progress(counts.scanned);
         }
     }
     writer.end_session()?;

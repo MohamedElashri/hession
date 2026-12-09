@@ -683,6 +683,22 @@ fn init_schema_unlocked(conn: &Connection) -> Result<()> {
             conn.execute("UPDATE application_schema SET version=6 WHERE id=1", [])
                 .map_err(|e| sqlite_err("record read revision schema", e))?;
         }
+        if version < 7 {
+            crate::session_review::migrate(conn)
+                .map_err(|e| sqlite_err("add local session review data", e))?;
+            crate::library_revision::install(conn)
+                .map_err(|e| sqlite_err("track session review revisions", e))?;
+            conn.execute("UPDATE application_schema SET version=7 WHERE id=1", [])
+                .map_err(|e| sqlite_err("record session review schema", e))?;
+        }
+        if version < 8 {
+            crate::message_bookmarks::migrate(conn)
+                .map_err(|e| sqlite_err("save message bookmarks", e))?;
+            crate::library_revision::install(conn)
+                .map_err(|e| sqlite_err("track message bookmark revisions", e))?;
+            conn.execute("UPDATE application_schema SET version=8 WHERE id=1", [])
+                .map_err(|e| sqlite_err("record message bookmarks schema", e))?;
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -696,7 +712,7 @@ fn init_schema_unlocked(conn: &Connection) -> Result<()> {
 }
 
 /// Application schema version; deliberately independent of backup user_version.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 8;
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     let present: bool = conn.query_row(

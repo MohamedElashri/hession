@@ -5,21 +5,21 @@ import { api } from '../api.js';
 import useModalDialog from './useModalDialog.js';
 import '../styles/continuation.css';
 
-export default function ContinuationDialog({ sessionId, onClose }) {
+export default function ContinuationDialog({ sessionId, initialNote = '', onClose }) {
   // A different source owns a different draft and async request lifecycle.
   // Never leave the previous source's reviewed context actionable while a new
   // source is loading, even when this component is reused by its parent.
-  return <ContinuationForm key={String(sessionId)} sessionId={sessionId} onClose={onClose}/>;
+  return <ContinuationForm key={String(sessionId)} sessionId={sessionId} initialNote={initialNote} onClose={onClose}/>;
 }
 
-function ContinuationForm({ sessionId, onClose }) {
+function ContinuationForm({ sessionId, initialNote, onClose }) {
   const dialog = useModalDialog();
   const request = useRef(0);
   const reviewedRequest = useRef(null);
   const launching = useRef(false);
   const [target, setTarget] = useState('codex');
   const [cwd, setCwd] = useState('');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(initialNote);
   const [includeTools, setIncludeTools] = useState(false);
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState('preview');
@@ -30,7 +30,7 @@ function ContinuationForm({ sessionId, onClose }) {
   useEffect(() => {
     let cancelled = false;
     const id = ++request.current;
-    api('get_continuation_info', { id: String(sessionId), target: 'codex', cwd: null, note: null, includeTools: false })
+    api('get_continuation_info', { id: String(sessionId), target: 'codex', cwd: null, note: initialNote || null, includeTools: false })
       .then(value => {
         if (cancelled || id !== request.current) return;
         reviewedRequest.current = id;
@@ -39,7 +39,7 @@ function ContinuationForm({ sessionId, onClose }) {
       .catch(error => { if (!cancelled && id === request.current) setError(error.message); })
       .finally(() => { if (!cancelled && id === request.current) setBusy(''); });
     return () => { cancelled = true; };
-  }, [sessionId]);
+  }, [sessionId, initialNote]);
 
   const invalidate = () => {
     request.current++;

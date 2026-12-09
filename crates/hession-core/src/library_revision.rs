@@ -38,6 +38,9 @@ pub const DATA_TABLES: &[&str] = &[
     "session_annotation",
     "session_tag",
 ];
+/// Portable metadata added after the initial backup format. Old backups may omit it.
+pub const OPTIONAL_DATA_TABLES: &[&str] =
+    &["session_review", "session_work_link", "message_bookmark"];
 pub const SETTINGS_TABLES: &[&str] = &[
     "model_price_overrides",
     "model_pricing_cache",
@@ -45,14 +48,14 @@ pub const SETTINGS_TABLES: &[&str] = &[
     "sync_checkpoint",
 ];
 
-fn triggers() -> &'static BTreeMap<String, String> {
-    static TRIGGERS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+fn triggers() -> &'static BTreeMap<String, (&'static str, String)> {
+    static TRIGGERS: OnceLock<BTreeMap<String, (&'static str, String)>> = OnceLock::new();
     TRIGGERS.get_or_init(|| {
         let mut triggers = BTreeMap::new();
-        for table in DATA_TABLES.iter().chain(SETTINGS_TABLES) {
+        for &table in DATA_TABLES.iter().chain(SETTINGS_TABLES).chain(OPTIONAL_DATA_TABLES) {
             for action in ["INSERT", "UPDATE", "DELETE"] {
                 let name = format!("library_revision_{table}_{}", action.to_lowercase());
-                triggers.insert(name.clone(), format!("CREATE TRIGGER \"{name}\" AFTER {action} ON \"{table}\" BEGIN UPDATE library_revision SET revision=revision+1 WHERE id=1; END"));
+                triggers.insert(name.clone(), (table, format!("CREATE TRIGGER \"{name}\" AFTER {action} ON \"{table}\" BEGIN UPDATE library_revision SET revision=revision+1 WHERE id=1; END")));
             }
         }
         triggers
@@ -64,7 +67,14 @@ pub fn install(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS library_revision(id INTEGER PRIMARY KEY CHECK(id=1), identity TEXT NOT NULL, revision INTEGER NOT NULL);
         INSERT OR IGNORE INTO library_revision VALUES(1,lower(hex(randomblob(16))),0);")?;
     let result = (|| {
-        for statement in triggers().values() {
+        let mut present = conn
+            .prepare("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)")?;
+        for (table, statement) in triggers().values() {
+            if OPTIONAL_DATA_TABLES.contains(table)
+                && !present.query_row([table], |row| row.get::<_, bool>(0))?
+            {
+                continue;
+            }
             conn.execute_batch(&statement.replacen(
                 "CREATE TRIGGER",
                 "CREATE TRIGGER IF NOT EXISTS",
@@ -106,7 +116,11 @@ pub fn snapshot_token(conn: &Connection, ids: &[i64]) -> rusqlite::Result<Option
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-    if &actual != triggers() {
+    if actual.len() != triggers().len()
+        || triggers()
+            .iter()
+            .any(|(name, (_, statement))| actual.get(name) != Some(statement))
+    {
         return Ok(None);
     }
     let row: Option<(String, i64)> = conn
@@ -123,7 +137,10 @@ pub fn snapshot_token(conn: &Connection, ids: &[i64]) -> rusqlite::Result<Option
     let mut rows = schema.query([])?;
     while let Some(row) = rows.next()? {
         let name: String = row.get(0)?;
-        if DATA_TABLES.contains(&name.as_str()) || SETTINGS_TABLES.contains(&name.as_str()) {
+        if DATA_TABLES.contains(&name.as_str())
+            || SETTINGS_TABLES.contains(&name.as_str())
+            || OPTIONAL_DATA_TABLES.contains(&name.as_str())
+        {
             name.hash(&mut hash);
             row.get::<_, String>(1)?.hash(&mut hash);
         }

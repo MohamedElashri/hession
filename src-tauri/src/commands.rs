@@ -33,7 +33,7 @@ const LOCAL_HOST: &str = "@local";
 // Small helpers
 
 /// Clone the DB path out of managed state (keeps the mutex hold tiny).
-fn db_path_of(state: &State<'_, AppState>) -> Result<PathBuf, String> {
+pub(crate) fn db_path_of(state: &State<'_, AppState>) -> Result<PathBuf, String> {
     state
         .db_path
         .lock()
@@ -206,6 +206,9 @@ fn session_query(f: &SessionFilters) -> SessionQuery {
     if !f.include_subagents {
         filters.push("s.is_subagent=0".into());
     }
+    if let Some(predicate) = f.archive_scope.predicate() {
+        filters.push(predicate.into());
+    }
 
     if starred {
         filters.push(
@@ -269,7 +272,10 @@ fn session_query(f: &SessionFilters) -> SessionQuery {
 
     // Keep metadata-only matches, even when no transcript entry matches.
     let mut search_join = String::new();
-    if !q.trim().is_empty() {
+    if let Some(url) = hession_core::session_review::work_link(q) {
+        filters.push("s.id IN (SELECT session_id FROM session_work_link WHERE url=?)".into());
+        params.push(SqlValue::Text(url));
+    } else if !q.trim().is_empty() {
         if let Some(expression) = fts_expression(q) {
             search_join = "LEFT JOIN (SELECT e.session_id, MIN(e.ordinal) AS rank FROM entry_fts \
                  JOIN entry e ON e.id=entry_fts.rowid WHERE entry_fts MATCH ? \
@@ -354,6 +360,7 @@ fn search_sessions_from_conn(
     let columns = format!(
         "s.id,s.title,s.external_id,s.cwd,s.host,s.is_subagent,s.started_at,s.last_event_at,\
         a.family AS agent,a.product,w.path AS project,\
+        COALESCE((SELECT archived FROM session_review r WHERE r.session_id=s.id),0) AS archived,\
         (SELECT branch FROM session_context c WHERE c.session_id=s.id AND c.branch IS NOT NULL \
          ORDER BY c.id DESC LIMIT 1) AS branch,\
         (SELECT model_key FROM session_context c JOIN model m ON m.id=c.model_id \
@@ -408,6 +415,7 @@ pub async fn search_sessions(
     tags: Option<Vec<String>>,
     host: Option<String>,
     include_subagents: Option<bool>,
+    archive_scope: Option<hession_core::session_review::ArchiveScope>,
 ) -> Result<Value, String> {
     let db_path = db_path_of(&state)?;
     let list = |value: &Option<String>| {
@@ -430,6 +438,7 @@ pub async fn search_sessions(
         tags: tags.unwrap_or_default(),
         host: opt_str(&host).to_string(),
         include_subagents: include_subagents.unwrap_or(false),
+        archive_scope: archive_scope.unwrap_or(hession_core::session_review::ArchiveScope::Active),
     };
     let (limit, offset) = (
         clamp_limit(limit.as_deref(), 20, 1, 100),
@@ -1324,6 +1333,8 @@ pub struct SessionFilters {
     tags: Vec<String>,
     #[serde(default)]
     host: String,
+    #[serde(default)]
+    archive_scope: hession_core::session_review::ArchiveScope,
 }
 
 #[derive(Default)]
@@ -1332,6 +1343,7 @@ pub struct ExportState(Mutex<HashMap<String, Arc<ExportJob>>>);
 #[derive(Default)]
 struct ExportJob {
     cancelled: AtomicBool,
+    html_cancel: hession_core::project_export::ExportCancellation,
     interrupt: Mutex<Option<rusqlite::InterruptHandle>>,
     saved: Mutex<bool>,
 }
@@ -1377,6 +1389,7 @@ pub fn cancel_export(state: State<'_, ExportState>, job_id: String) -> Result<bo
         return Ok(false);
     }
     job.cancelled.store(true, Ordering::SeqCst);
+    job.html_cancel.cancel();
     if let Some(handle) = job
         .interrupt
         .lock()
@@ -1403,7 +1416,16 @@ struct ExportRequest {
     session_id: Option<i64>,
     filters: SessionFilters,
     include_stats: bool,
+    include_tool_bodies: bool,
+    expected_session: Option<ExportSessionIdentity>,
     format: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSessionIdentity {
+    source_uri: String,
+    external_id: Option<String>,
 }
 
 struct ExportOutput<'a, W> {
@@ -1459,14 +1481,50 @@ fn export_ids(conn: &Connection, request: &ExportRequest) -> Result<Vec<i64>, St
 }
 
 fn write_export(
-    conn: &Connection,
+    conn: &rusqlite::Transaction<'_>,
     request: &ExportRequest,
     output: impl Write,
     job: &ExportJob,
-    progress: impl Fn(usize, usize, usize),
+    mut progress: impl FnMut(usize, usize, usize),
 ) -> Result<usize, String> {
     if !["session", "library", "filtered"].contains(&request.scope.as_str()) {
         return Err("Invalid export scope".into());
+    }
+    if request.format == "html" {
+        if request.scope != "session" {
+            return Err("Offline HTML is available for a single selected session".into());
+        }
+        let session = request.session_id.ok_or("Select a session to export")?;
+        job.check()?;
+        if let Some(expected) = &request.expected_session {
+            let same_source: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM session WHERE id=?1 AND source_uri=?2 AND external_id IS ?3)",
+                    rusqlite::params![session, expected.source_uri, expected.external_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if !same_source {
+                return Err("The selected session changed. Reopen it before exporting.".into());
+            }
+        }
+        progress(0, 1, 0);
+        let mut scanned = 0;
+        hession_core::project_export::write_session_html(
+            conn,
+            session,
+            request.include_tool_bodies,
+            output,
+            &job.html_cancel,
+            |entries| {
+                scanned = entries as usize;
+                progress(0, 1, scanned);
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        progress(1, 1, scanned);
+        job.check()?;
+        return Ok(1);
     }
     if !["json", "markdown"].contains(&request.format.as_str()) {
         return Err("Invalid export format".into());
@@ -1577,6 +1635,17 @@ fn save_streamed_export(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    if request.format == "html" {
+        let extension = target.extension().and_then(|value| value.to_str());
+        if !extension.is_some_and(|value| {
+            value.eq_ignore_ascii_case("html") || value.eq_ignore_ascii_case("htm")
+        }) {
+            return Err("Choose an export filename ending in .html".into());
+        }
+        if std::fs::symlink_metadata(target).is_ok() {
+            return Err("The export file already exists. Choose a new filename.".into());
+        }
+    }
     let database = std::fs::canonicalize(database).map_err(|e| e.to_string())?;
     let candidate = if target.exists() {
         std::fs::canonicalize(target).map_err(|e| e.to_string())?
@@ -1624,9 +1693,19 @@ fn save_streamed_export(
         .lock()
         .map_err(|_| "Could not access export state")?;
     job.check()?;
-    temporary
-        .persist(target)
-        .map_err(|e| format!("Could not save export: {e}"))?;
+    if request.format == "html" {
+        temporary.persist_noclobber(target).map_err(|e| {
+            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+                "The export file already exists. Choose a new filename.".into()
+            } else {
+                format!("Could not save export: {e}")
+            }
+        })?;
+    } else {
+        temporary
+            .persist(target)
+            .map_err(|e| format!("Could not save export: {e}"))?;
+    }
     *saved = true;
     Ok(count)
 }
@@ -1643,6 +1722,8 @@ pub async fn export_sessions(
     id: Option<i64>,
     filters: SessionFilters,
     include_stats: bool,
+    include_tool_bodies: Option<bool>,
+    expected_session: Option<ExportSessionIdentity>,
     format: String,
 ) -> Result<Value, String> {
     let database = db_path_of(&state)?;
@@ -1653,6 +1734,8 @@ pub async fn export_sessions(
             session_id: id,
             filters,
             include_stats,
+            include_tool_bodies: include_tool_bodies.unwrap_or(false),
+            expected_session,
             format,
         };
         let count = save_streamed_export(
@@ -1667,7 +1750,21 @@ pub async fn export_sessions(
                 );
             },
         )?;
-        Ok(json!({"sessions":count,"path":path}))
+        let mut result = json!({"sessions":count,"path":path});
+        if request.format == "html" {
+            let parent = Path::new(&path)
+                .parent()
+                .filter(|value| !value.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if std::fs::File::open(parent)
+                .and_then(|directory| directory.sync_all())
+                .is_err()
+            {
+                result["warning"] =
+                    json!("HTML saved. The filesystem could not confirm the directory write.");
+            }
+        }
+        Ok(result)
     })
     .await
     .map_err(|e| e.to_string())?

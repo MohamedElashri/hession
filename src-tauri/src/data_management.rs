@@ -17,7 +17,7 @@ use tauri::State;
 
 const BACKUP_ID: i64 = 0x53424f58; // SBOX
 const BACKUP_VERSION: i64 = 1;
-use crate::library_revision::{DATA_TABLES as TABLES, SETTINGS_TABLES};
+use crate::library_revision::{DATA_TABLES as TABLES, OPTIONAL_DATA_TABLES, SETTINGS_TABLES};
 type Row = HashMap<String, Value>;
 type IdMaps = HashMap<&'static str, HashMap<i64, i64>>;
 
@@ -187,7 +187,14 @@ fn token(conn: &Connection, ids: &[i64]) -> Result<String, String> {
     // Counts/max IDs miss edits to transcripts, dimensions, tags and prices.
     // Exclude derived analytics: its background refresh does not change what
     // the user is exporting, importing or deleting. Stream rows to bound RAM.
-    for table in TABLES.iter().chain(SETTINGS_TABLES) {
+    for table in TABLES
+        .iter()
+        .chain(SETTINGS_TABLES)
+        .chain(OPTIONAL_DATA_TABLES)
+    {
+        if OPTIONAL_DATA_TABLES.contains(table) && !has_table(conn, table)? {
+            continue;
+        }
         table.hash(&mut hash);
         let mut info = sql(conn.prepare(&format!("PRAGMA table_info(\"{table}\")")))?;
         let keys = sql(info.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(5)?))))?;
@@ -403,6 +410,7 @@ fn open_backup(path: &Path, destination: &Connection) -> Result<Connection, Stri
         .iter()
         .copied()
         .chain(SETTINGS_TABLES.iter().copied())
+        .chain(OPTIONAL_DATA_TABLES.iter().copied())
     {
         let kind: Option<String> = sql(source
             .query_row(
@@ -411,6 +419,9 @@ fn open_backup(path: &Path, destination: &Connection) -> Result<Connection, Stri
                 |r| r.get(0),
             )
             .optional())?;
+        if kind.is_none() && OPTIONAL_DATA_TABLES.contains(&table) {
+            continue;
+        }
         let source_columns = columns(&source, table)?;
         let destination_columns = columns(destination, table)?;
         // Classification is derived. Backups made before it was added remain
@@ -684,6 +695,12 @@ pub async fn import_saved_data(
         select_ids(&source, &ids)?;
         let (plan, import_token) = import_plan(&tx, &source, &ids)?;
         verify_token(&import_token, &expected_token)?;
+        // An older backup carries no instructions about metadata introduced
+        // later. Preserve those fields when replacing a matching session.
+        let mut missing_optional = Vec::new();
+        for &table in OPTIONAL_DATA_TABLES {
+            if !has_table(&source, table)? { missing_optional.push(table); }
+        }
         sql(hession_core::indexing::maintenance(&tx))?;
         let mut inserted = 0;
         let mut replaced = 0;
@@ -698,7 +715,13 @@ pub async fn import_saved_data(
         for (mut row, matched) in plan {
             if mode == "keep" && matched.is_some() { skipped += 1; continue; }
             let old = integer(&row, "id")?;
+            let mut retained_metadata = Vec::new();
             if let Some(id) = matched {
+                for &table in &missing_optional {
+                    for row in rows(&tx, table, &format!("WHERE session_id={id}"))? {
+                        retained_metadata.push((table, row));
+                    }
+                }
                 let (old_uri, old_family): (String, String) = sql(tx.query_row("SELECT s.source_uri,a.family FROM session s JOIN agent a ON a.id=s.agent_id WHERE s.id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))))?;
                 changed_families.insert(old_family);
                 sql(tx.execute("DELETE FROM sync_state WHERE source_uri=?", [old_uri]))?;
@@ -723,6 +746,7 @@ pub async fn import_saved_data(
             row.remove("id");
             if let Some(id) = matched { row.insert("id".into(), Value::Integer(id)); }
             let new = insert(&tx, "session", &row)?;
+            for (table, row) in retained_metadata { insert(&tx, table, &row)?; }
             session_map.insert(old, new);
         }
         maps.insert("session", session_map);
@@ -734,12 +758,19 @@ pub async fn import_saved_data(
             ("file_activity", "WHERE session_id IN (SELECT id FROM selected_session) ORDER BY id", vec![("session_id", "session"), ("entry_id", "entry"), ("tool_invocation_id", "tool_invocation")]),
             ("session_annotation", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
             ("session_tag", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
+            ("session_review", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
+            ("session_work_link", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
+            ("message_bookmark", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
         ] {
+            if missing_optional.contains(&table) {
+                continue;
+            }
             let mut map = HashMap::new();
             for mut row in rows(&source, table, condition)? {
                 let old = row.get("id").and_then(|v| if let Value::Integer(n) = v { Some(*n) } else { None });
                 for (key, parent) in &references { remap(&mut row, key, parent, &maps)?; }
                 row.remove("id");
+                if table == "message_bookmark" { row.remove("bookmark_key"); }
                 let new = insert(&tx, table, &row)?;
                 if let Some(id) = old { map.insert(id, new); }
             }

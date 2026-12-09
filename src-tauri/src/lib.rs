@@ -18,12 +18,15 @@ pub mod importer;
 pub mod indexer;
 mod library_revision;
 mod memory;
+mod message_bookmarks;
 mod paths;
 pub mod pricing;
 pub mod project_activity;
 pub mod project_export;
 pub mod remote;
 pub mod resume;
+mod session_navigation;
+mod session_review;
 pub mod sync;
 pub mod updates;
 
@@ -152,6 +155,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            message_bookmarks::list_message_bookmarks,
+            message_bookmarks::inspect_message_bookmark,
+            message_bookmarks::save_message_bookmark,
+            message_bookmarks::edit_message_bookmark,
+            message_bookmarks::resolve_message_bookmark,
             features::get_optional_features,
             features::set_continuation_enabled,
             continuation::get_continuation_info,
@@ -192,8 +200,13 @@ pub fn run() {
             commands::search_sessions,
             developer_search::developer_search,
             commands::search_session_entries,
+            session_navigation::get_session_quick_look,
+            session_navigation::get_branch_sessions,
             commands::get_session,
             commands::update_session_annotations,
+            session_review::get_session_review,
+            session_review::edit_session_review,
+            session_review::open_session_work_link,
             commands::begin_export,
             commands::cancel_export,
             commands::finish_export,

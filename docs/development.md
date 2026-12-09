@@ -221,6 +221,18 @@ close/relaunch. The candidate workflow runs `native-instance-smoke.py` against
 installed packages. On Linux it uses Openbox inside one private D-Bus/Xvfb session
 with service activation disabled; macOS uses a disposable CI login session.
 
+On Linux, build a debug desktop binary and run the session workflow smoke
+checks with `tauri-driver` and `WebKitWebDriver` on PATH. The test drives a
+native WebKit window using freshly indexed Claude Code and Codex files in a
+disposable library. It checks keyboard navigation, saved search, work links,
+archiving, bookmarks across source rewrites, and offline HTML output.
+
+```sh
+npm run build
+PKG_CONFIG=/usr/bin/pkg-config cargo build --locked -p app --bin hession --features tauri/custom-protocol
+python3 scripts/smoke-session-features.py target/debug/hession
+```
+
 ## Performance measurements
 
 Run benchmarks serially after compilation, with synthetic data and idle build/test

@@ -132,6 +132,8 @@ pub struct SearchFilters {
     pub before: String,
     pub starred: bool,
     pub tags: Vec<String>,
+    pub archive_scope: crate::session_review::ArchiveScope,
+    pub work_link: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -179,6 +181,8 @@ pub struct SearchResult {
     pub starred: bool,
     pub tags: Vec<String>,
     pub score: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
     pub excerpt: Option<String>,
     pub highlights: Vec<HighlightSpan>,
     pub matching_locations: Vec<String>,
@@ -330,6 +334,14 @@ fn validate_request(conn: &Connection, r: &SearchRequest) -> Result<(), SearchEr
         ));
     }
     let f = &r.filters;
+    if !f.work_link.is_empty()
+        && (r.mode != SearchMode::Sessions
+            || crate::session_review::work_link(&f.work_link).as_deref() != Some(&f.work_link))
+    {
+        return Err(SearchError::Invalid(
+            "Use a supported work link to search sessions.".into(),
+        ));
+    }
     if [
         &f.agent, &f.project, &f.branch, &f.host, &f.since, &f.before,
     ]

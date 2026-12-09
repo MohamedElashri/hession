@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { api } from '../api.js';
 import { shortcutLabel } from '../commands.js';
+import { savedSearchSummary } from '../saved-searches.js';
 import useModalDialog from './useModalDialog.js';
 import { trapDialogFocus } from './dialog-focus.js';
 
@@ -18,7 +19,7 @@ function readSessions(value) {
   });
 }
 
-export default function CommandPalette({ registry, context, projects, onSession, onProject, onExecute, onClose }) {
+export default function CommandPalette({ registry, context, projects, savedSearches = [], onSavedSearch, onSession, onProject, onExecute, onClose }) {
   const dialog = useModalDialog();
   const input = useRef(null);
   const listId = useId();
@@ -39,6 +40,9 @@ export default function CommandPalette({ registry, context, projects, onSession,
   const commands = registry.commands.filter(command => !command.hidden && command.title.toLowerCase().includes(needle)).slice(0, 30);
   const current = result?.query === query ? result : null;
   const items = [
+    ...savedSearches.filter(search => search.name.toLowerCase().includes(needle)).slice(0, LIMIT)
+      .map(search => ({ id: `saved-${search.id}`, title: search.name, detail: savedSearchSummary(search.filters),
+        kind: 'Saved search', run: () => onSavedSearch(search) })),
     ...commands.map(command => ({ id: `command-${command.id}`, title: command.title, kind: 'Command',
       reason: command.disabled?.(context), shortcut: command.shortcuts?.[0], run: () => onExecute(command.id) })),
     ...projects.filter(project => `${project.display_name || ''} ${project.path}`.toLowerCase().includes(needle)).slice(0, LIMIT)
