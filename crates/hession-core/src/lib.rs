@@ -15,6 +15,7 @@ pub mod project_export;
 pub mod projects;
 pub mod prompt_projection;
 pub mod reader;
+pub mod redaction;
 pub mod search;
 pub mod service;
 pub mod session_changes;

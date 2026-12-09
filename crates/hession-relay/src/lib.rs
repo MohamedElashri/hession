@@ -459,7 +459,7 @@ async fn push(
         let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database_error)?;
         let mut used = transaction.query_row("SELECT COALESCE(SUM(byte_length),0) FROM record", [], |r| r.get::<_,i64>(0)).map_err(database_error)? as u64;
         for record in &request.records {
-            if !identifier(&record.id) || record.device_id != writer || record.key_epoch == 0 {
+            if !identifier(&record.id) || record.device_id != writer || record.key_epoch != 1 {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "Invalid record ID, key epoch, or writer."));
             }
             if record.payload.is_empty() || record.payload.len() > MAX_PAYLOAD {

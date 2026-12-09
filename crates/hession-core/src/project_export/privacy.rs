@@ -12,7 +12,6 @@ pub struct RedactionSummary {
 }
 struct Patterns {
     private_key: Regex,
-    authorization: Regex,
     assignment: Regex,
     token: Regex,
     bearer: Regex,
@@ -26,7 +25,6 @@ fn patterns() -> &'static Patterns {
     static VALUE: OnceLock<Patterns> = OnceLock::new();
     VALUE.get_or_init(||Patterns{
     private_key:Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)").expect("constant regex"),
-    authorization:Regex::new(r#"(?i)(\b(?:proxy-)?authorization\b["']?[ \t]*[:=][ \t]*)(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\r\n]*)"#).expect("constant regex"),
     assignment:Regex::new(r#"(?i)(\b(?:[a-z][a-z0-9_]*_)?(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret(?:[_-]access)?(?:[_-]?key)?|password|passwd|token)\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)"#).expect("constant regex"),
     token:Regex::new(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16})").expect("constant regex"),
     bearer:Regex::new(r"(?i)\b(Bearer\s+)[A-Za-z0-9_./+=:-]{8,}").expect("constant regex"),
@@ -55,7 +53,10 @@ impl<'a> Sanitizer<'a> {
         if self.options.redact {
             for (pattern, replacement) in [
                 (&p.private_key, "[REDACTED_PRIVATE_KEY]"),
-                (&p.authorization, "${1}[REDACTED_SECRET]"),
+                (
+                    crate::redaction::authorization_pattern(),
+                    "${1}[REDACTED_SECRET]",
+                ),
                 (&p.token, "[REDACTED_SECRET]"),
                 (&p.bearer, "${1}[REDACTED_SECRET]"),
                 (&p.assignment, "${1}[REDACTED_SECRET]"),
