@@ -379,6 +379,9 @@ pub fn discover_source_files(family: &str) -> Vec<PathBuf> {
 fn discover_from_sources(sources: &[Source], family: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for src in sources.iter().filter(|s| s.family == family) {
+        if !crate::remote::guard_mirrored_path(&src.root.join(src.sub)) {
+            continue;
+        }
         match src.kind {
             SourceKind::Cline => cline::discover(&src.root, &mut out),
             SourceKind::Jsonl => walk_jsonl(&src.root.join(src.sub), &mut out),
@@ -424,6 +427,12 @@ fn discover_from_sources(sources: &[Source], family: &str) -> Vec<PathBuf> {
             }
         }
     }
+    out.retain(|file| {
+        crate::remote::guard_mirrored_path(file)
+            && source_paths(family, file)
+                .iter()
+                .all(|path| crate::remote::guard_mirrored_path(path))
+    });
     out.sort();
     out.dedup();
     sort_by_mtime_desc(&mut out);
@@ -642,7 +651,12 @@ pub(crate) fn source_paths(family: &str, file: &Path) -> Vec<PathBuf> {
             name.push(suffix);
             PathBuf::from(name)
         };
-        vec![database.into(), suffix("-wal"), suffix("-journal")]
+        vec![
+            database.into(),
+            suffix("-wal"),
+            suffix("-shm"),
+            suffix("-journal"),
+        ]
     };
     if family == "cline" {
         let mut paths = cline::companions(file);
@@ -1626,6 +1640,13 @@ fn import_file_with_conn(
     pricing: &mut ImportPricing,
 ) -> Result<usize, String> {
     let (family, file) = split_source_uri(source_uri)?;
+    if !crate::remote::guard_mirrored_path(&file)
+        || !source_paths(family, &file)
+            .iter()
+            .all(|path| crate::remote::guard_mirrored_path(path))
+    {
+        return Err("The mirrored history or one of its sidecar paths is unsafe.".into());
+    }
     if stop_requested() {
         return Err("Import stopped".into());
     }
@@ -1914,6 +1935,42 @@ fn upsert_session(
         .or_else(|| start.clone());
     let external = first_str(metadata, &["id", "session_id", "sessionId"])
         .unwrap_or_else(|| data.fallback_id.clone());
+    // A native store can recycle a filename for a different conversation.
+    // Keep the earlier library row and annotations under a non-resumable URI.
+    if let Some(native_id) = first_str(metadata, &["id", "session_id", "sessionId"]) {
+        let previous = conn
+            .query_row(
+                "SELECT id,external_id,raw_metadata_json FROM session WHERE source_uri=?",
+                [&data.uri],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some((id, Some(previous_id), Some(previous_metadata))) = previous {
+            let previous_metadata: Value =
+                serde_json::from_str(&previous_metadata).unwrap_or(Value::Null);
+            if previous_id != native_id
+                && first_str(&previous_metadata, &["id", "session_id", "sessionId"]).as_deref()
+                    == Some(previous_id.as_str())
+            {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(format!("{}\0{previous_id}\0{id}", data.uri));
+                conn.execute(
+                    "UPDATE session SET source_uri=?1 WHERE id=?2",
+                    params![format!("hession-retired://{digest:x}/{id}"), id],
+                )
+                .map_err(|error| error.to_string())?;
+                conn.execute("DELETE FROM index_source_session WHERE session_id=?", [id])
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    }
     let is_subagent = hession_core::session_kind::is_subagent(family, &data.uri, metadata);
     conn.execute(
         "INSERT INTO session(agent_id,workspace_id,external_id,source_uri,source_format,cwd,title,started_at,last_event_at,
@@ -2117,6 +2174,9 @@ pub fn sync_all_with_progress(
     }) {
         if stop_requested() {
             break;
+        }
+        if !crate::remote::guard_mirrored_path(&source.root.join(codex_titles::INDEX_FILE)) {
+            continue;
         }
         if let Err(error) = codex_titles::reconcile(&mut conn, &source.root, epoch, &mut None) {
             failed.insert("codex".into());

@@ -89,17 +89,69 @@ pub fn validate_host(name: &str) -> Result<(), String> {
     }
 }
 
-/// Filesystem-safe directory name for a host's mirror.
+/// Use a namespace that legacy host aliases could never claim.
 fn host_dir_name(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "._-@".contains(c) {
-                c
-            } else {
-                '_'
+    use sha2::{Digest, Sha256};
+    format!("-v2-{:x}", Sha256::digest(name.as_bytes()))
+}
+
+fn valid_absolute(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() > 1
+        && path.len() <= 4096
+        && !path.chars().any(char::is_control)
+        && path[1..]
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn valid_root(root: &RemoteRoot) -> bool {
+    valid_absolute(&root.root)
+        && matches!(
+            (root.family.as_str(), root.kind.as_str(), root.sub.as_str()),
+            ("codex" | "pi" | "muse", "jsonl", "sessions")
+                | ("claude" | "commandcode", "jsonl", "projects")
+                | ("opencode", "opencode", "opencode.db")
+                | ("hermes", "hermes", "")
+                | ("antigravity", "antigravity", "brain")
+                | ("cline", "cline" | "aux", "")
+        )
+}
+
+/// Missing files are OK, but every existing component must stay in the mirror.
+pub(crate) fn guard_mirrored_path(path: &Path) -> bool {
+    let base = remotes_dir();
+    let Ok(relative) = path.strip_prefix(&base) else {
+        return true;
+    };
+    let mut current = base;
+    let components = relative.components();
+    let count = components.clone().count();
+    for (index, component) in std::iter::once(None)
+        .chain(components.map(Some))
+        .enumerate()
+    {
+        if let Some(std::path::Component::Normal(name)) = component {
+            current.push(name);
+        } else if component.is_some() {
+            return false;
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(meta)
+                if if index < count {
+                    !meta.is_dir()
+                } else {
+                    !meta.is_dir() && !meta.is_file()
+                } =>
+            {
+                return false
             }
-        })
-        .collect()
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 fn remotes_dir() -> PathBuf {
@@ -127,7 +179,9 @@ pub fn from_mirror(path: &Path) -> Option<(String, String)> {
     if parts.next()?.as_os_str() != "root" {
         return None;
     }
-    let host = load_probe_by_dir(&dir).map(|p| p.host).unwrap_or(dir);
+    let host = load_probe_by_dir(&dir)
+        .map(|p| p.host)
+        .or_else(|| (!dir.starts_with("-v2-") && validate_host(&dir).is_ok()).then_some(dir))?;
     let remote = Path::new("/").join(parts.as_path());
     Some((host, remote.to_string_lossy().into_owned()))
 }
@@ -275,7 +329,7 @@ fn parse_probe(host: &str, text: &str) -> Result<(Probe, bool), String> {
         match fields.as_slice() {
             ["H", h] => home = Some(h.to_string()),
             ["S", "rsync"] => has_rsync = true,
-            ["R", family, kind, root, sub] if root.starts_with('/') => roots.push(RemoteRoot {
+            ["R", family, kind, root, sub] => roots.push(RemoteRoot {
                 family: family.to_string(),
                 kind: kind.to_string(),
                 root: root.trim_end_matches('/').to_string(),
@@ -289,7 +343,11 @@ fn parse_probe(host: &str, text: &str) -> Result<(Probe, bool), String> {
             _ => {}
         }
     }
+    if roots.iter().any(|root| !valid_root(root)) {
+        return Err("The host reported an invalid history store.".into());
+    }
     let home = home
+        .filter(|home| valid_absolute(home))
         .ok_or("The host did not report a home directory (is its login shell POSIX-compatible?)")?;
     Ok((
         Probe {
@@ -311,26 +369,39 @@ fn probe(host: &str) -> Result<(Probe, bool), String> {
     parse_probe(host, &text)
 }
 
-fn probe_path(host: &str) -> PathBuf {
-    host_dir(host).join("probe.json")
-}
-
 pub fn load_probe(host: &str) -> Option<Probe> {
-    let text = fs::read_to_string(probe_path(host)).ok()?;
-    serde_json::from_str(&text).ok()
+    validate_host(host).ok()?;
+    load_probe_by_dir(&host_dir_name(host)).filter(|probe| probe.host == host)
 }
 
 fn load_probe_by_dir(dir: &str) -> Option<Probe> {
-    let text = fs::read_to_string(remotes_dir().join(dir).join("probe.json")).ok()?;
-    serde_json::from_str(&text).ok()
+    let path = remotes_dir().join(dir).join("probe.json");
+    if !guard_mirrored_path(&path) || fs::metadata(&path).ok()?.len() > 256 * 1024 {
+        return None;
+    }
+    let probe: Probe = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    validate_host(&probe.host).ok()?;
+    if dir.starts_with("-v2-") && host_dir_name(&probe.host) != dir {
+        return None;
+    }
+    if !valid_absolute(&probe.home) || probe.roots.iter().any(|root| !valid_root(root)) {
+        return None;
+    }
+    Some(probe)
 }
 
 fn save_probe(probe: &Probe) -> Result<(), String> {
-    let path = probe_path(&probe.host);
-    fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| format!("Could not create mirror directory: {e}"))?;
+    let directory = host_dir(&probe.host);
+    let path = directory.join("probe.json");
+    if !guard_mirrored_path(&path) {
+        return Err("The local mirror path is unsafe".into());
+    }
     let text = serde_json::to_string_pretty(probe).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("Could not save host probe: {e}"))
+    let mut temp = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut temp, text.as_bytes()).map_err(|e| e.to_string())?;
+    temp.persist(&path)
+        .map_err(|e| format!("Could not save host probe: {e}"))?;
+    Ok(())
 }
 
 // Mirroring
@@ -436,6 +507,9 @@ fn mirror_host(host: &str) -> Result<Probe, String> {
         return Err("rsync is not installed on the host".into());
     }
     let dest = mirror_root(host);
+    if !guard_mirrored_path(&dest) {
+        return Err("The local mirror path is unsafe".into());
+    }
     fs::create_dir_all(&dest).map_err(|e| format!("Could not create mirror directory: {e}"))?;
     let wanted: Vec<Transfer> = probe.roots.iter().flat_map(transfers).collect();
     if !wanted.is_empty() {
@@ -446,7 +520,7 @@ fn mirror_host(host: &str) -> Result<Probe, String> {
         if std::env::var_os("HESSION_TEST_REMOTE_FIXTURE_ROOT").is_some() {
             cmd.arg("-vv");
         }
-        cmd.args(["-a", "--timeout=120", "-e"])
+        cmd.args(["-rt", "--timeout=120", "-e"])
             .arg(format!("ssh -C {}", SSH_OPTS.join(" ")))
             .args(filter_rules(&wanted))
             .arg(format!("{host}:/"))
@@ -550,7 +624,9 @@ pub fn mirrored_roots() -> Vec<(String, String, PathBuf, String)> {
             continue;
         };
         for root in probe.roots {
-            if root.kind != "aux" {
+            if root.kind != "aux"
+                && guard_mirrored_path(&to_mirror(&host.name, &root.root).join(&root.sub))
+            {
                 out.push((
                     root.family,
                     root.kind,
@@ -950,6 +1026,25 @@ mod tests {
             transfers(&probe.roots[0]),
             vec![Transfer::Dir("/home/u/.claude/projects".into())]
         );
+    }
+
+    #[test]
+    fn mirror_namespace_and_store_validation_distinguish_hosts_and_paths() {
+        assert_ne!(host_dir_name("host_name"), host_dir_name("host:name"));
+        assert_ne!(host_dir_name("Devbox"), host_dir_name("devbox"));
+        assert!(!valid_absolute("/home/../data"));
+        assert!(!valid_absolute("/"));
+        let valid = RemoteRoot {
+            family: "codex".into(),
+            kind: "jsonl".into(),
+            root: "/home/test/.codex".into(),
+            sub: "sessions".into(),
+        };
+        assert!(valid_root(&valid));
+        assert!(!valid_root(&RemoteRoot {
+            sub: "/sessions".into(),
+            ..valid
+        }));
     }
 
     #[test]
