@@ -416,6 +416,7 @@ pub(super) fn write_archive(
                             transcript::TranscriptStyle {
                                 format,
                                 exported_at: &exported_at,
+                                progress: None,
                             },
                             out,
                             &mut privacy,

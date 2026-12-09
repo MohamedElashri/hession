@@ -102,3 +102,20 @@ pub fn token(conn: &Connection, id: i64) -> Option<String> {
         Ok(Some(format!("s1:{identity}:{cookie}:{epoch}:{id}:{}:{}:{}:{}",nonce.unwrap_or_default(),generation.unwrap_or(0),global_nonce.unwrap_or_default(),global.unwrap_or(0))))
     })().ok().flatten()
 }
+
+/// Ignore the two shared dimension revision fields when anchoring an entry.
+pub fn bookmark_token(read_token: &str) -> Option<String> {
+    let mut fields = read_token.split(':');
+    if fields.next()? != "s1" {
+        return None;
+    }
+    let identity = fields.next()?;
+    let cookie = fields.next()?;
+    let epoch = fields.next()?;
+    let id = fields.next()?;
+    let nonce = fields.next()?;
+    let generation = fields.next()?;
+    Some(format!(
+        "b1:{identity}:{cookie}:{epoch}:{id}:{nonce}:{generation}"
+    ))
+}

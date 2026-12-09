@@ -177,13 +177,7 @@ impl Summary {
             self.cwd = record.context.cwd.clone();
         }
         if self.title.is_none() && record.role.as_deref() == Some("user") {
-            let title = record.body.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !title.is_empty()
-                && !title.to_lowercase().contains("environment context")
-                && !title.contains("<environment_context>")
-            {
-                self.title = Some(title.chars().take(130).collect());
-            }
+            self.title = inferred_prompt_title(&record.body);
         }
         if let Some(time) = &record.occurred_at {
             if self.start.as_ref().is_none_or(|t| time < t) {
@@ -920,6 +914,24 @@ mod tests {
             ),
             1
         );
+    }
+
+    #[test]
+    fn recycled_native_path_keeps_the_old_session_and_annotations() {
+        let (_dir, file, mut conn, mut pricing) = fixture();
+        let history = include_str!("../tests/fixtures/codex-concurrency.jsonl");
+        let first = serde_json::from_str::<Value>(history.lines().next().unwrap()).unwrap();
+        let old = first["payload"]["id"].as_str().unwrap();
+        fs::write(&file, history).unwrap();
+        run(&mut conn, &file, "codex", &mut pricing).unwrap();
+        let id = scalar(&conn, "SELECT id FROM session");
+        conn.execute("INSERT INTO session_annotation VALUES(?,1)", [id])
+            .unwrap();
+        fs::write(&file, history.replace(old, "recycled-native-session")).unwrap();
+        run(&mut conn, &file, "codex", &mut pricing).unwrap();
+        assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM session"), 2);
+        assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM entry"), 8);
+        assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM session_annotation a JOIN session s ON s.id=a.session_id WHERE s.source_uri LIKE 'hession-retired://%'"), 1);
     }
 
     #[test]

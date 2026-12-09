@@ -554,12 +554,11 @@ pub(super) fn antigravity_summary(file: &Path) -> Option<std::path::PathBuf> {
             .and_then(Path::file_name)
             .is_some_and(|name| name == "brain")
     })?;
-    Some(
-        conversation
-            .parent()?
-            .parent()?
-            .join("conversation_summaries.db"),
-    )
+    let database = conversation
+        .parent()?
+        .parent()?
+        .join("conversation_summaries.db");
+    crate::remote::published_database(&database).then_some(database)
 }
 
 fn antigravity_metadata(file: &Path) -> Result<Map<String, Value>, String> {
@@ -576,7 +575,9 @@ fn antigravity_metadata(file: &Path) -> Result<Map<String, Value>, String> {
         .and_then(|name| name.to_str())
         .ok_or("Invalid Antigravity conversation directory")?;
     metadata.insert("id".into(), json!(id));
-    let db = antigravity_summary(file).ok_or("Invalid Antigravity source root")?;
+    let Some(db) = antigravity_summary(file) else {
+        return Ok(metadata);
+    };
     if !db.is_file() {
         return Ok(metadata);
     }

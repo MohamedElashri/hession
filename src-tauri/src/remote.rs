@@ -12,10 +12,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -89,17 +88,69 @@ pub fn validate_host(name: &str) -> Result<(), String> {
     }
 }
 
-/// Filesystem-safe directory name for a host's mirror.
+/// Use a namespace that legacy host aliases could never claim.
 fn host_dir_name(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "._-@".contains(c) {
-                c
-            } else {
-                '_'
+    use sha2::{Digest, Sha256};
+    format!("-v2-{:x}", Sha256::digest(name.as_bytes()))
+}
+
+fn valid_absolute(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() > 1
+        && path.len() <= 4096
+        && !path.chars().any(char::is_control)
+        && path[1..]
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."))
+}
+
+fn valid_root(root: &RemoteRoot) -> bool {
+    valid_absolute(&root.root)
+        && matches!(
+            (root.family.as_str(), root.kind.as_str(), root.sub.as_str()),
+            ("codex" | "pi" | "muse", "jsonl", "sessions")
+                | ("claude" | "commandcode", "jsonl", "projects")
+                | ("opencode", "opencode", "opencode.db")
+                | ("hermes", "hermes", "")
+                | ("antigravity", "antigravity", "brain")
+                | ("cline", "cline" | "aux", "")
+        )
+}
+
+/// Missing files are OK, but every existing component must stay in the mirror.
+pub(crate) fn guard_mirrored_path(path: &Path) -> bool {
+    let base = remotes_dir();
+    let Ok(relative) = path.strip_prefix(&base) else {
+        return true;
+    };
+    let mut current = base;
+    let components = relative.components();
+    let count = components.clone().count();
+    for (index, component) in std::iter::once(None)
+        .chain(components.map(Some))
+        .enumerate()
+    {
+        if let Some(std::path::Component::Normal(name)) = component {
+            current.push(name);
+        } else if component.is_some() {
+            return false;
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(meta)
+                if if index < count {
+                    !meta.is_dir()
+                } else {
+                    !meta.is_dir() && !meta.is_file()
+                } =>
+            {
+                return false
             }
-        })
-        .collect()
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 fn remotes_dir() -> PathBuf {
@@ -119,6 +170,29 @@ pub fn to_mirror(host: &str, remote: &str) -> PathBuf {
     mirror_root(host).join(remote.trim_start_matches('/'))
 }
 
+/// Locate the former internal URI solely for matching persisted database rows.
+pub(crate) fn legacy_mirror_uri(uri: &str, host: &str) -> Option<String> {
+    let (family, relative_path) = uri.split_once("://")?;
+    let relative_path = Path::new(relative_path)
+        .strip_prefix(mirror_root(host))
+        .ok()?;
+    let directory: String = host
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || "._-@".contains(character) {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = remotes_dir()
+        .join(directory)
+        .join("root")
+        .join(relative_path);
+    Some(format!("{family}://{}", path.to_str()?))
+}
+
 /// `(host, remote absolute path)` when `path` lies inside a host mirror.
 pub fn from_mirror(path: &Path) -> Option<(String, String)> {
     let rest = path.strip_prefix(remotes_dir()).ok()?;
@@ -127,7 +201,9 @@ pub fn from_mirror(path: &Path) -> Option<(String, String)> {
     if parts.next()?.as_os_str() != "root" {
         return None;
     }
-    let host = load_probe_by_dir(&dir).map(|p| p.host).unwrap_or(dir);
+    let host = load_probe_by_dir(&dir)
+        .map(|p| p.host)
+        .or_else(|| (!dir.starts_with("-v2-") && validate_host(&dir).is_ok()).then_some(dir))?;
     let remote = Path::new("/").join(parts.as_path());
     Some((host, remote.to_string_lossy().into_owned()))
 }
@@ -149,6 +225,8 @@ pub struct Probe {
     pub host: String,
     pub home: String,
     pub roots: Vec<RemoteRoot>,
+    #[serde(default)]
+    pub databases: Vec<String>,
     pub synced_at: Option<String>,
 }
 
@@ -158,7 +236,21 @@ const PROBE_SCRIPT: &str = r#"
 h=$HOME; x=${XDG_DATA_HOME:-$h/.local/share}
 # Roots are printed as physical paths: rsync starting at / copies symlinks
 # (macOS /var, Silverblue /home) instead of descending into them.
-e() { [ -e "$3/$4" ] && r=$(cd "$3" && pwd -P) && printf 'R\t%s\t%s\t%s\t%s\n' "$1" "$2" "$r" "$4"; return 0; }
+d() { if [ -f "$1" ] && [ ! -L "$1" ]; then printf 'D\t%s\n' "$1"; fi; }
+e() {
+  if [ -e "$3/$4" ] && r=$(cd "$3" && pwd -P); then
+    printf 'R\t%s\t%s\t%s\t%s\n' "$1" "$2" "$r" "$4"
+    case "$2" in
+      opencode) d "$r/opencode.db" ;;
+      hermes)
+        d "$r/state.db"
+        for p in "$r"/profiles/*; do
+          if [ -d "$p" ] && [ ! -L "$p" ]; then d "$p/state.db"; fi
+        done ;;
+      antigravity) d "$r/conversation_summaries.db" ;;
+    esac
+  fi
+}
 printf 'H\t%s\n' "$h"
 e codex jsonl "${CODEX_HOME:-$h/.codex}" sessions
 e claude jsonl "${CLAUDE_CONFIG_DIR:-$h/.claude}" projects
@@ -187,56 +279,18 @@ fn run_bounded(
     timeout: Duration,
     what: &str,
 ) -> Result<String, String> {
-    let mut child = cmd
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Could not run {what}: {e}"))?;
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        use std::io::Write;
-        let _ = stdin.write_all(text.as_bytes());
-    }
-    // Drain pipes on threads so a chatty child cannot block on a full pipe.
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let out = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(p) = out_pipe.as_mut() {
-            let _ = p.read_to_string(&mut s);
-        }
-        s
-    });
-    let err = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(p) = err_pipe.as_mut() {
-            let _ = p.read_to_string(&mut s);
-        }
-        s
-    });
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            break status;
-        }
-        if crate::importer::is_stop_requested() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Import stopped".into());
-        }
-        if started.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{what} timed out"));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    configure_input(&mut cmd, input)?;
+    let mut stdout = Vec::new();
+    let (status, stderr) = crate::resume::bounded_output_into(
+        cmd,
+        timeout,
+        1024 * 1024,
+        &mut stdout,
+        crate::importer::is_stop_requested,
+    )
+    .map_err(|error| format!("{what}: {error}"))?;
+    let stdout = String::from_utf8(stdout).map_err(|_| format!("{what} returned invalid text"))?;
+    let stderr = String::from_utf8_lossy(&stderr);
     if status.success() {
         Ok(stdout)
     } else {
@@ -260,6 +314,51 @@ fn run_bounded(
     }
 }
 
+fn configure_input(cmd: &mut Command, input: Option<&str>) -> Result<(), String> {
+    use std::io::{Seek, Write};
+    if let Some(text) = input {
+        let mut file = tempfile::tempfile().map_err(|error| error.to_string())?;
+        file.write_all(text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        file.rewind().map_err(|error| error.to_string())?;
+        cmd.stdin(Stdio::from(file));
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    Ok(())
+}
+
+fn valid_database(roots: &[RemoteRoot], database: &str) -> bool {
+    if !valid_absolute(database) {
+        return false;
+    }
+    roots.iter().any(|root| {
+        let Ok(relative) = Path::new(database).strip_prefix(&root.root) else {
+            return false;
+        };
+        match root.kind.as_str() {
+            "opencode" => relative == Path::new("opencode.db"),
+            "antigravity" => relative == Path::new("conversation_summaries.db"),
+            "hermes" => {
+                relative == Path::new("state.db")
+                    || (relative.starts_with("profiles")
+                        && relative.components().count() == 3
+                        && relative.file_name().and_then(|name| name.to_str()) == Some("state.db"))
+            }
+            _ => false,
+        }
+    })
+}
+
+pub(crate) fn published_database(path: &Path) -> bool {
+    if !path.starts_with(remotes_dir()) {
+        return true;
+    }
+    from_mirror(path).is_some_and(|(host, remote)| {
+        load_probe(&host).is_some_and(|probe| probe.databases.contains(&remote))
+    })
+}
+
 fn ssh_command(host: &str) -> Command {
     let mut cmd = Command::new("ssh");
     cmd.args(SSH_OPTS).arg(host);
@@ -269,13 +368,15 @@ fn ssh_command(host: &str) -> Command {
 fn parse_probe(host: &str, text: &str) -> Result<(Probe, bool), String> {
     let mut home = None;
     let mut roots = Vec::new();
+    let mut databases = Vec::new();
     let mut has_rsync = false;
     for line in text.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields.as_slice() {
             ["H", h] => home = Some(h.to_string()),
             ["S", "rsync"] => has_rsync = true,
-            ["R", family, kind, root, sub] if root.starts_with('/') => roots.push(RemoteRoot {
+            ["D", path] => databases.push(path.to_string()),
+            ["R", family, kind, root, sub] => roots.push(RemoteRoot {
                 family: family.to_string(),
                 kind: kind.to_string(),
                 root: root.trim_end_matches('/').to_string(),
@@ -289,13 +390,23 @@ fn parse_probe(host: &str, text: &str) -> Result<(Probe, bool), String> {
             _ => {}
         }
     }
+    databases.sort_unstable();
+    databases.dedup();
+    if databases.len() > 512
+        || databases.iter().any(|path| !valid_database(&roots, path))
+        || roots.iter().any(|root| !valid_root(root))
+    {
+        return Err("The host reported an invalid history store.".into());
+    }
     let home = home
+        .filter(|home| valid_absolute(home))
         .ok_or("The host did not report a home directory (is its login shell POSIX-compatible?)")?;
     Ok((
         Probe {
             host: host.to_string(),
             home,
             roots,
+            databases,
             synced_at: None,
         },
         has_rsync,
@@ -311,26 +422,46 @@ fn probe(host: &str) -> Result<(Probe, bool), String> {
     parse_probe(host, &text)
 }
 
-fn probe_path(host: &str) -> PathBuf {
-    host_dir(host).join("probe.json")
-}
-
 pub fn load_probe(host: &str) -> Option<Probe> {
-    let text = fs::read_to_string(probe_path(host)).ok()?;
-    serde_json::from_str(&text).ok()
+    validate_host(host).ok()?;
+    load_probe_by_dir(&host_dir_name(host)).filter(|probe| probe.host == host)
 }
 
 fn load_probe_by_dir(dir: &str) -> Option<Probe> {
-    let text = fs::read_to_string(remotes_dir().join(dir).join("probe.json")).ok()?;
-    serde_json::from_str(&text).ok()
+    let path = remotes_dir().join(dir).join("probe.json");
+    if !guard_mirrored_path(&path) || fs::metadata(&path).ok()?.len() > 256 * 1024 {
+        return None;
+    }
+    let probe: Probe = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    validate_host(&probe.host).ok()?;
+    if dir.starts_with("-v2-") && host_dir_name(&probe.host) != dir {
+        return None;
+    }
+    if !valid_absolute(&probe.home)
+        || probe.roots.iter().any(|root| !valid_root(root))
+        || probe.databases.len() > 512
+        || probe
+            .databases
+            .iter()
+            .any(|path| !valid_database(&probe.roots, path))
+    {
+        return None;
+    }
+    Some(probe)
 }
 
 fn save_probe(probe: &Probe) -> Result<(), String> {
-    let path = probe_path(&probe.host);
-    fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| format!("Could not create mirror directory: {e}"))?;
+    let directory = host_dir(&probe.host);
+    let path = directory.join("probe.json");
+    if !guard_mirrored_path(&path) {
+        return Err("The local mirror path is unsafe".into());
+    }
     let text = serde_json::to_string_pretty(probe).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("Could not save host probe: {e}"))
+    let mut temp = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut temp, text.as_bytes()).map_err(|e| e.to_string())?;
+    temp.persist(&path)
+        .map_err(|e| format!("Could not save host probe: {e}"))?;
+    Ok(())
 }
 
 // Mirroring
@@ -346,33 +477,21 @@ enum Transfer {
 /// What to copy for one store: only what the importer reads.
 fn transfers(root: &RemoteRoot) -> Vec<Transfer> {
     let r = &root.root;
-    let with_sidecars = |db: String| {
-        ["", "-wal", "-shm", "-journal"]
-            .map(|s| Transfer::File(format!("{db}{s}")))
-            .into_iter()
-    };
     match root.kind.as_str() {
         "jsonl" if root.family == "codex" => vec![
             Transfer::Dir(format!("{r}/{}", root.sub)),
             Transfer::File(format!("{r}/{}", crate::importer::codex_titles::INDEX_FILE)),
         ],
-        "opencode" => with_sidecars(format!("{r}/opencode.db")).collect(),
-        "hermes" => with_sidecars(format!("{r}/state.db"))
-            .chain([
-                Transfer::Dir(format!("{r}/profiles")),
-                Transfer::Dir(format!("{r}/sessions")),
-            ])
-            .collect(),
-        "antigravity" => with_sidecars(format!("{r}/conversation_summaries.db"))
-            .chain([Transfer::Dir(format!("{r}/brain"))])
-            .collect(),
+        "opencode" | "aux" => Vec::new(),
+        "hermes" => vec![Transfer::Dir(format!("{r}/sessions"))],
+        "antigravity" => vec![Transfer::Dir(format!("{r}/brain"))],
         _ if root.sub.is_empty() => vec![Transfer::Dir(r.clone())],
         _ => vec![Transfer::Dir(format!("{r}/{}", root.sub))],
     }
 }
 
 /// File types copied from transfer directories: transcripts and metadata.
-const TRANSCRIPT_TYPES: &[&str] = &["jsonl", "json", "db", "db-wal", "db-shm", "db-journal"];
+const TRANSCRIPT_TYPES: &[&str] = &["jsonl", "json"];
 
 /// Escape rsync wildcard characters in a literal path.
 fn pattern_literal(path: &str) -> String {
@@ -429,6 +548,73 @@ fn filter_rules(transfers: &[Transfer]) -> Vec<String> {
     rules
 }
 
+/// SQLite's backup API reads one committed snapshot even while the agent writes.
+const DATABASE_SNAPSHOT: &str = r#"
+set -eu
+[ -f "$1" ] && [ ! -L "$1" ] || exit 3
+tmp=$(mktemp -d /tmp/hession-sqlite-XXXXXX)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+if command -v sqlite3 >/dev/null 2>&1; then
+  sqlite3 -readonly "$1" ".timeout 15000" ".backup '$tmp/snapshot.db'"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - "$1" "$tmp/snapshot.db" <<'PY'
+import pathlib, sqlite3, sys
+source = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)
+with sqlite3.connect(sys.argv[2]) as output:
+    source.backup(output)
+source.close()
+PY
+else
+  printf '%s\n' "Install sqlite3 or Python 3 to mirror SQLite history." >&2
+  exit 1
+fi
+cat "$tmp/snapshot.db"
+"#;
+
+fn snapshot_database(
+    host: &str,
+    remote: &str,
+) -> Result<(PathBuf, tempfile::NamedTempFile), String> {
+    use std::io::{Read, Seek};
+    let target = to_mirror(host, remote);
+    if !guard_mirrored_path(&target) {
+        return Err("The local mirror path is unsafe".into());
+    }
+    let directory = target.parent().ok_or("Invalid mirror destination")?;
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    let mut command = ssh_command(host);
+    command.arg(format!("sh -s -- {}", shell_quote(remote)));
+    configure_input(&mut command, Some(DATABASE_SNAPSHOT))?;
+    let (status, stderr) = crate::resume::bounded_output_into(
+        command,
+        MIRROR_TIMEOUT,
+        2 * 1024 * 1024 * 1024,
+        temporary.as_file_mut(),
+        crate::importer::is_stop_requested,
+    )?;
+    if !status.success() {
+        return Err(format!(
+            "Could not snapshot the remote database: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        ));
+    }
+    temporary.rewind().map_err(|error| error.to_string())?;
+    let mut magic = [0; 16];
+    temporary
+        .read_exact(&mut magic)
+        .map_err(|error| error.to_string())?;
+    if &magic != b"SQLite format 3\0" {
+        return Err("The remote SQLite snapshot was invalid".into());
+    }
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    Ok((target, temporary))
+}
+
 fn mirror_host(host: &str) -> Result<Probe, String> {
     validate_host(host)?;
     let (mut probe, has_rsync) = probe(host)?;
@@ -436,6 +622,9 @@ fn mirror_host(host: &str) -> Result<Probe, String> {
         return Err("rsync is not installed on the host".into());
     }
     let dest = mirror_root(host);
+    if !guard_mirrored_path(&dest) {
+        return Err("The local mirror path is unsafe".into());
+    }
     fs::create_dir_all(&dest).map_err(|e| format!("Could not create mirror directory: {e}"))?;
     let wanted: Vec<Transfer> = probe.roots.iter().flat_map(transfers).collect();
     if !wanted.is_empty() {
@@ -446,7 +635,7 @@ fn mirror_host(host: &str) -> Result<Probe, String> {
         if std::env::var_os("HESSION_TEST_REMOTE_FIXTURE_ROOT").is_some() {
             cmd.arg("-vv");
         }
-        cmd.args(["-a", "--timeout=120", "-e"])
+        cmd.args(["-rt", "--timeout=120", "-e"])
             .arg(format!("ssh -C {}", SSH_OPTS.join(" ")))
             .args(filter_rules(&wanted))
             .arg(format!("{host}:/"))
@@ -458,6 +647,25 @@ fn mirror_host(host: &str) -> Result<Probe, String> {
                 return Err(error);
             }
         }
+    }
+    // Stage every database before replacing any cached SQLite file.
+    let mut snapshots = Vec::new();
+    for remote in &probe.databases {
+        snapshots.push(snapshot_database(host, remote)?);
+    }
+    for (target, temporary) in snapshots {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = target.as_os_str().to_owned();
+            sidecar.push(suffix);
+            match fs::remove_file(sidecar) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        temporary
+            .persist(&target)
+            .map_err(|error| error.to_string())?;
     }
     probe.synced_at = Some(chrono::Utc::now().to_rfc3339());
     save_probe(&probe)?;
@@ -550,7 +758,9 @@ pub fn mirrored_roots() -> Vec<(String, String, PathBuf, String)> {
             continue;
         };
         for root in probe.roots {
-            if root.kind != "aux" {
+            if root.kind != "aux"
+                && guard_mirrored_path(&to_mirror(&host.name, &root.root).join(&root.sub))
+            {
                 out.push((
                     root.family,
                     root.kind,
@@ -953,6 +1163,25 @@ mod tests {
     }
 
     #[test]
+    fn mirror_namespace_and_store_validation_distinguish_hosts_and_paths() {
+        assert_ne!(host_dir_name("host_name"), host_dir_name("host:name"));
+        assert_ne!(host_dir_name("Devbox"), host_dir_name("devbox"));
+        assert!(!valid_absolute("/home/../data"));
+        assert!(!valid_absolute("/"));
+        let valid = RemoteRoot {
+            family: "codex".into(),
+            kind: "jsonl".into(),
+            root: "/home/test/.codex".into(),
+            sub: "sessions".into(),
+        };
+        assert!(valid_root(&valid));
+        assert!(!valid_root(&RemoteRoot {
+            sub: "/sessions".into(),
+            ..valid
+        }));
+    }
+
+    #[test]
     fn filters_include_only_stores_and_their_parents() {
         let rules = filter_rules(&[
             Transfer::Dir("/home/u/.claude/projects".into()),
@@ -1204,6 +1433,22 @@ mod tests {
         let again = sync();
         assert!(again.errors.is_empty(), "{:?}", again.errors);
         assert_eq!(again.records, 0);
+        if which("sqlite3").is_some() || which("python3").is_some() {
+            let database = remote_home.join("consistent-fixture.db");
+            let origin = rusqlite::Connection::open(&database).unwrap();
+            origin.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE sample(value); INSERT INTO sample VALUES (42);").unwrap();
+            let (_, snapshot) = snapshot_database("box", database.to_str().unwrap()).unwrap();
+            let copy = rusqlite::Connection::open_with_flags(
+                snapshot.path(),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                copy.query_row("SELECT value FROM sample", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                42
+            );
+        }
     }
 
     #[test]

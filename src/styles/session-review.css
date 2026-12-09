@@ -1,0 +1,16 @@
+.session-review { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-top: .55rem; }
+.session-archived-label, .session-note-summary { display: inline-flex; align-items: center; gap: .35rem; min-width: 0; color: var(--text-2); }
+.session-note-summary { display: block; max-width: min(60%, 36rem); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.session-review-fields { width: 100%; max-height: 45vh; overflow-y: auto; display: grid; gap: .8rem; padding: .8rem; border: 1px solid var(--border); border-radius: .65rem; }
+.session-review-fields form { display: grid; gap: .4rem; }
+.session-review-fields textarea, .session-review-fields input { min-width: 0; width: 100%; padding: .5rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--surface); color: inherit; font: inherit; }
+.session-review-fields textarea { resize: vertical; }
+.session-review-actions, .session-review-archive { display: flex; align-items: center; gap: .5rem; }
+.session-review-archive { flex-wrap: wrap; }
+.session-review-archive > span { color: var(--text-2); }
+.session-review-actions > .btn { flex: 0 0 auto; }
+.session-review-links ul { list-style: none; padding: 0; margin: .35rem 0 0; }
+.session-review-links li { display: flex; align-items: start; gap: .3rem; }
+.session-work-link { display: inline-flex; gap: .35rem; align-items: center; min-width: 0; max-width: 100%; text-align: left; }
+.session-work-link span { overflow-wrap: anywhere; }
+.session-work-link svg { flex: none; }

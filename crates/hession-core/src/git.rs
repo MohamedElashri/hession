@@ -4,9 +4,12 @@
 //! .gitattributes transformations; it never asks Git to refresh or filter a worktree file.
 use crate::projects::{open_project_file, EvidenceCategory, ProjectError};
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::{ffi::OsStringExt, process::CommandExt};
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -26,6 +29,19 @@ pub struct GitLimits {
     pub max_paths: u32,
     pub max_output_bytes: usize,
     pub timeout_ms: u64,
+}
+fn reject_partial_clone(runner: &mut Runner) -> Result<(), GitError> {
+    let config = runner.run(&["config", "--null", "--list", "--includes"], None)?;
+    for field in split_nul(&config) {
+        let key = field.split(|b| *b == b'\n').next().unwrap_or_default();
+        let key = String::from_utf8_lossy(key).to_ascii_lowercase();
+        if key == "extensions.partialclone"
+            || (key.starts_with("remote.") && key.ends_with(".promisor"))
+        {
+            return Err(GitError::Unavailable);
+        }
+    }
+    Ok(())
 }
 impl Default for GitLimits {
     fn default() -> Self {
@@ -263,16 +279,7 @@ pub fn inspect(root: &Path, limits: GitLimits) -> Result<GitInspection, GitError
     };
     // Missing promisor objects must never trigger transport or remote helpers, including on
     // Git versions that predate GIT_NO_LAZY_FETCH. Refuse any partial-clone configuration.
-    let config = runner.run(&["config", "--null", "--list", "--includes"], None)?;
-    for field in split_nul(&config) {
-        let key = field.split(|b| *b == b'\n').next().unwrap_or_default();
-        let key = String::from_utf8_lossy(key).to_ascii_lowercase();
-        if key == "extensions.partialclone"
-            || (key.starts_with("remote.") && key.ends_with(".promisor"))
-        {
-            return Err(GitError::Unavailable);
-        }
-    }
+    reject_partial_clone(&mut runner)?;
     let canonical_root =
         PathBuf::from(runner.text(&["rev-parse", "--show-toplevel"])?).canonicalize()?;
     if !root.starts_with(&canonical_root) {
@@ -454,6 +461,299 @@ pub fn inspect(root: &Path, limits: GitLimits) -> Result<GitInspection, GitError
         return Err(GitError::OutputLimit);
     }
     Ok(result)
+}
+
+pub struct ContinuationWorktree {
+    pub root: PathBuf,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub status: String,
+    pub fingerprint: String,
+}
+
+fn review_path(root: &Path, path: &[u8]) -> Result<PathBuf, GitError> {
+    let path = bytes_path(path);
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(GitError::Format);
+    }
+    let path = root.join(path);
+    // Check parent components before inspecting a symlink or a nested checkout.
+    // Ordinary file reads additionally use the descriptor-based no-follow helper.
+    let mut parent = path.parent().ok_or(GitError::Format)?;
+    while parent != root {
+        match parent.symlink_metadata() {
+            Ok(metadata) if !metadata.is_dir() => return Err(GitError::Unavailable),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        parent = parent.parent().ok_or(GitError::Format)?;
+    }
+    Ok(path)
+}
+
+fn digest_blob<D: Digest + Default>(
+    size: u64,
+    mut reader: impl Read,
+    deadline: Instant,
+    budget: &mut u64,
+) -> Result<String, GitError> {
+    *budget = budget.checked_sub(size).ok_or(GitError::OutputLimit)?;
+    let mut digest = D::new();
+    digest.update(format!("blob {size}\0"));
+    let mut actual = 0;
+    let mut buffer = [0; 8192];
+    loop {
+        if Instant::now() >= deadline {
+            return Err(GitError::Timeout);
+        }
+        let count = reader.read(&mut buffer)?;
+        actual += count as u64;
+        if actual > size {
+            return Err(GitError::Unavailable);
+        }
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    if actual != size {
+        return Err(GitError::Unavailable);
+    }
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+pub fn review_worktree(
+    cwd: &Path,
+    deadline: Instant,
+) -> Result<Option<ContinuationWorktree>, GitError> {
+    review_checkout(cwd, deadline, &mut 32, &mut (512 * 1024 * 1024))
+}
+
+fn review_checkout(
+    cwd: &Path,
+    deadline: Instant,
+    repositories: &mut usize,
+    file_budget: &mut u64,
+) -> Result<Option<ContinuationWorktree>, GitError> {
+    *repositories = repositories.checked_sub(1).ok_or(GitError::OutputLimit)?;
+    let mut runner = Runner {
+        root: cwd.to_owned(),
+        limits: GitLimits {
+            max_output_bytes: HARD_OUTPUT,
+            ..GitLimits::default()
+        },
+        deadline,
+        remaining: HARD_OUTPUT,
+        commands: 0,
+    };
+    // Bind Git's answer to the checkout on disk. A configured core.worktree
+    // must not redirect review to an unrelated directory.
+    let Some(discovered) = cwd.ancestors().find(|path| {
+        let marker = path.join(".git");
+        marker.symlink_metadata().is_ok_and(|metadata| {
+            !metadata.is_dir() || marker.join("HEAD").symlink_metadata().is_ok()
+        })
+    }) else {
+        return Ok(None);
+    };
+    let root = PathBuf::from(runner.text(&["rev-parse", "--show-toplevel"])?).canonicalize()?;
+    if root != discovered {
+        return Err(GitError::Unavailable);
+    }
+    runner.root = root.clone();
+    reject_partial_clone(&mut runner)?;
+    let branch = runner
+        .text(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok();
+    let head = match runner.text(&["rev-parse", "--verify", "HEAD"]) {
+        Ok(value) if oid(&value) => Some(value),
+        Ok(_) => return Err(GitError::Format),
+        Err(GitError::Unavailable) if branch.is_some() => None,
+        Err(error) => return Err(error),
+    };
+    let object_format = runner.text(&["rev-parse", "--show-object-format"])?;
+    if !matches!(object_format.as_str(), "sha1" | "sha256") {
+        return Err(GitError::Format);
+    }
+    let mut state = Sha256::new();
+    let mut status = String::new();
+    let mut old = BTreeMap::new();
+    let tree = head
+        .as_ref()
+        .map(|id| runner.run(&["ls-tree", "-r", "-z", id, "--"], None))
+        .transpose()?;
+    for row in tree.as_deref().into_iter().flat_map(split_nul) {
+        let (header, name) = split_record(row)?;
+        let [mode, _, hash] = header;
+        old.insert(name, (mode, hash));
+    }
+    let index = runner.run(&["ls-files", "--stage", "-z", "--"], None)?;
+    state.update(&index);
+    for row in split_nul(&index) {
+        let (header, name) = split_record(row)?;
+        let [mode, expected, stage] = header;
+        let path = review_path(&root, name)?;
+        let staged = old.remove(name) != Some((mode, expected)) || stage != "0";
+        let observed = if mode == "160000" {
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_dir() && path.join(".git").exists() => {
+                    let nested = review_checkout(&path, deadline, repositories, file_budget)?
+                        .filter(|nested| nested.root == path)
+                        .ok_or(GitError::Unavailable)?;
+                    state.update(nested.fingerprint.as_bytes());
+                    if nested.status.is_empty() {
+                        nested.head
+                    } else {
+                        None
+                    }
+                }
+                Ok(meta) if meta.is_dir() => {
+                    if path.read_dir()?.next().transpose()?.is_some() {
+                        return Err(GitError::Unavailable);
+                    }
+                    Some(expected.to_owned())
+                }
+                Ok(_) => None,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            let actual = review_blob(
+                &root,
+                name,
+                &path,
+                &object_format,
+                deadline,
+                file_budget,
+                &mut state,
+            )?;
+            actual.and_then(|(file_mode, digest)| (file_mode == mode).then_some(digest))
+        };
+        if staged || observed.as_deref() != Some(expected) {
+            status_line(
+                &mut status,
+                if staged { "Staged" } else { "Modified" },
+                name,
+            )?;
+        }
+    }
+    for name in old.keys() {
+        status_line(&mut status, "Staged deletion", name)?;
+    }
+    let untracked = runner.run(
+        &["ls-files", "--others", "--exclude-standard", "-z", "--"],
+        None,
+    )?;
+    if untracked.len() > 256_000 {
+        return Err(GitError::OutputLimit);
+    }
+    for name in split_nul(&untracked) {
+        let path = review_path(&root, name)?;
+        status_line(&mut status, "Untracked", name)?;
+        if path.is_dir() && path.join(".git").exists() && path.symlink_metadata()?.is_dir() {
+            let nested = review_checkout(&path, deadline, repositories, file_budget)?
+                .ok_or(GitError::Unavailable)?;
+            state.update(nested.head.as_deref().unwrap_or_default());
+            state.update(nested.fingerprint);
+        } else {
+            review_blob(
+                &root,
+                name,
+                &path,
+                &object_format,
+                deadline,
+                file_budget,
+                &mut state,
+            )?;
+        }
+    }
+    state.update(status.as_bytes());
+    Ok(Some(ContinuationWorktree {
+        root,
+        branch,
+        head,
+        status,
+        fingerprint: format!("{:x}", state.finalize()),
+    }))
+}
+
+fn split_record(record: &[u8]) -> Result<([&str; 3], &[u8]), GitError> {
+    let tab = record
+        .iter()
+        .position(|byte| *byte == b'\t')
+        .ok_or(GitError::Format)?;
+    let header = std::str::from_utf8(&record[..tab]).map_err(|_| GitError::Format)?;
+    let mut fields = header.split(' ');
+    match (fields.next(), fields.next(), fields.next(), fields.next()) {
+        (Some(a), Some(b), Some(c), None) => Ok(([a, b, c], &record[tab + 1..])),
+        _ => Err(GitError::Format),
+    }
+}
+
+fn status_line(status: &mut String, verb: &str, name: &[u8]) -> Result<(), GitError> {
+    use std::fmt::Write as _;
+    if status.len() + name.len() * 3 + verb.len() + 8 > 256_000 {
+        return Err(GitError::OutputLimit);
+    }
+    writeln!(status, "{verb} {:?}", String::from_utf8_lossy(name)).map_err(|_| GitError::Format)
+}
+
+fn review_blob(
+    root: &Path,
+    name: &[u8],
+    path: &Path,
+    object_format: &str,
+    deadline: Instant,
+    budget: &mut u64,
+    state: &mut Sha256,
+) -> Result<Option<(&'static str, String)>, GitError> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let hash = |size, reader: &mut dyn Read, budget: &mut u64| {
+        if object_format == "sha1" {
+            digest_blob::<Sha1>(size, reader, deadline, budget)
+        } else {
+            digest_blob::<Sha256>(size, reader, deadline, budget)
+        }
+    };
+    let digest = if metadata.is_symlink() {
+        let target = path.read_link()?.into_os_string().into_vec();
+        hash(target.len() as u64, &mut target.as_slice(), budget)?
+    } else if metadata.is_file() {
+        let mut file = open_project_file(root, &bytes_path(name))?;
+        hash(file.metadata()?.len(), &mut file, budget)?
+    } else if metadata.is_dir() {
+        // Git may report an embedded untracked repository as a directory.
+        // Its contents are outside this checkout's file list.
+        state.update(b"directory");
+        return Ok(None);
+    } else {
+        return Err(GitError::Unavailable);
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if metadata.is_symlink() {
+        "120000"
+    } else if metadata.permissions().mode() & 0o100 != 0 {
+        "100755"
+    } else {
+        "100644"
+    };
+    state.update(mode);
+    state.update(name);
+    state.update(digest.as_bytes());
+    Ok(Some((mode, digest)))
 }
 fn parse_changes(
     raw: &[u8],

@@ -17,7 +17,7 @@ use tauri::State;
 
 const BACKUP_ID: i64 = 0x53424f58; // SBOX
 const BACKUP_VERSION: i64 = 1;
-use crate::library_revision::{DATA_TABLES as TABLES, SETTINGS_TABLES};
+use crate::library_revision::{DATA_TABLES as TABLES, OPTIONAL_DATA_TABLES, SETTINGS_TABLES};
 type Row = HashMap<String, Value>;
 type IdMaps = HashMap<&'static str, HashMap<i64, i64>>;
 
@@ -66,18 +66,29 @@ fn columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
     let rows = sql(stmt.query_map([], |r| r.get(1)))?;
     sql(rows.collect())
 }
-fn rows(conn: &Connection, table: &str, condition: &str) -> Result<Vec<Row>, String> {
+fn visit_rows(
+    conn: &Connection,
+    table: &str,
+    condition: &str,
+    mut visit: impl FnMut(Row) -> Result<(), String>,
+) -> Result<(), String> {
     let mut stmt = sql(conn.prepare(&format!("SELECT * FROM \"{table}\" {condition}")))?;
-    let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
-    let mapped = sql(stmt.query_map([], |r| {
-        names
+    let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+    let mut rows = sql(stmt.query([]))?;
+    while let Some(row) = sql(rows.next())? {
+        let values = names
             .iter()
             .enumerate()
-            .map(|(i, name)| Ok((name.clone(), r.get(i)?)))
-            .collect()
-    }))?;
-    sql(mapped.collect())
+            .map(|(index, name)| Ok((name.clone(), row.get(index)?)))
+            .collect::<rusqlite::Result<Row>>();
+        visit(sql(values)?)?;
+    }
+    Ok(())
 }
+const MAX_RESTORE_SESSIONS: i64 = 200_000;
+const MAX_RESTORE_ROWS: usize = 2_000_000;
+const MAX_RESTORE_ROW_BYTES: i32 = 64 * 1024 * 1024;
+
 fn integer(row: &Row, key: &str) -> Result<i64, String> {
     match row.get(key) {
         Some(Value::Integer(n)) => Ok(*n),
@@ -100,14 +111,29 @@ fn insert(conn: &Connection, table: &str, row: &Row) -> Result<i64, String> {
         .collect::<Vec<_>>()
         .join(",");
     let placeholders = vec!["?"; names.len()].join(",");
-    sql(conn.execute(
-        &format!("INSERT INTO \"{table}\" ({fields}) VALUES ({placeholders})"),
-        params_from_iter(names.iter().map(|n| &row[*n])),
-    ))?;
+    let mut statement = sql(conn.prepare_cached(&format!(
+        "INSERT INTO \"{table}\" ({fields}) VALUES ({placeholders})"
+    )))?;
+    sql(statement.execute(params_from_iter(names.iter().map(|name| &row[*name]))))?;
     Ok(conn.last_insert_rowid())
 }
 
-fn selection(conn: &Connection, f: &DataFilters) -> Result<Vec<i64>, String> {
+fn selection(conn: &Connection, filters: &DataFilters) -> Result<Vec<i64>, String> {
+    select_sessions(conn, filters, -1)
+}
+
+fn restore_selection(conn: &Connection, filters: &DataFilters) -> Result<Vec<i64>, String> {
+    let ids = select_sessions(conn, filters, MAX_RESTORE_SESSIONS + 1)?;
+    if ids.len() > MAX_RESTORE_SESSIONS as usize {
+        return Err(
+            "The restore includes too many sessions. Narrow the import filters and try again."
+                .into(),
+        );
+    }
+    Ok(ids)
+}
+
+fn select_sessions(conn: &Connection, f: &DataFilters, limit: i64) -> Result<Vec<i64>, String> {
     let parse_boundary = |value: &str| {
         if value.is_empty() {
             Ok(None)
@@ -165,7 +191,8 @@ fn selection(conn: &Connection, f: &DataFilters) -> Result<Vec<i64>, String> {
     } else {
         format!("WHERE {}", conditions.join(" AND "))
     };
-    let mut stmt = sql(conn.prepare(&format!("SELECT s.id FROM session s JOIN agent a ON a.id=s.agent_id LEFT JOIN workspace w ON w.id=s.workspace_id {condition} ORDER BY s.id")))?;
+    values.push(Value::Integer(limit));
+    let mut stmt = sql(conn.prepare(&format!("SELECT s.id FROM session s JOIN agent a ON a.id=s.agent_id LEFT JOIN workspace w ON w.id=s.workspace_id {condition} ORDER BY s.id LIMIT ?")))?;
     let results = sql(stmt.query_map(params_from_iter(values), |r| r.get(0)))?;
     sql(results.collect())
 }
@@ -187,7 +214,14 @@ fn token(conn: &Connection, ids: &[i64]) -> Result<String, String> {
     // Counts/max IDs miss edits to transcripts, dimensions, tags and prices.
     // Exclude derived analytics: its background refresh does not change what
     // the user is exporting, importing or deleting. Stream rows to bound RAM.
-    for table in TABLES.iter().chain(SETTINGS_TABLES) {
+    for table in TABLES
+        .iter()
+        .chain(SETTINGS_TABLES)
+        .chain(OPTIONAL_DATA_TABLES)
+    {
+        if OPTIONAL_DATA_TABLES.contains(table) && !has_table(conn, table)? {
+            continue;
+        }
         table.hash(&mut hash);
         let mut info = sql(conn.prepare(&format!("PRAGMA table_info(\"{table}\")")))?;
         let keys = sql(info.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(5)?))))?;
@@ -389,6 +423,10 @@ fn open_backup(path: &Path, destination: &Connection) -> Result<Connection, Stri
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ))?;
     sql(source.busy_timeout(Duration::from_secs(5)))?;
+    sql(source.set_limit(
+        rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+        MAX_RESTORE_ROW_BYTES,
+    ))?;
     // READ_ONLY protects the source database while permitting our own TEMP tables.
     sql(source.execute_batch("PRAGMA trusted_schema=OFF; BEGIN"))?;
     let app_id: i64 = sql(source.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
@@ -403,6 +441,7 @@ fn open_backup(path: &Path, destination: &Connection) -> Result<Connection, Stri
         .iter()
         .copied()
         .chain(SETTINGS_TABLES.iter().copied())
+        .chain(OPTIONAL_DATA_TABLES.iter().copied())
     {
         let kind: Option<String> = sql(source
             .query_row(
@@ -411,6 +450,9 @@ fn open_backup(path: &Path, destination: &Connection) -> Result<Connection, Stri
                 |r| r.get(0),
             )
             .optional())?;
+        if kind.is_none() && OPTIONAL_DATA_TABLES.contains(&table) {
+            continue;
+        }
         let source_columns = columns(&source, table)?;
         let destination_columns = columns(destination, table)?;
         // Classification is derived. Backups made before it was added remain
@@ -486,10 +528,13 @@ pub async fn export_saved_data(
     let database = path_of(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = sync::acquire_data_management_for(&database)?;
-        let conn = open(&database)?;
-        let _writer = crate::db::user_write(&conn).map_err(|e| e.to_string())?;
         let destination = PathBuf::from(path);
         different_file(&destination, &database)?;
+        if destination.symlink_metadata().is_ok() {
+            return Err("The backup file already exists. Choose a new filename.".into());
+        }
+        let conn = open(&database)?;
+        let _writer = crate::db::user_write(&conn).map_err(|e| e.to_string())?;
         let parent = destination.parent().ok_or("Invalid backup path")?;
         let temp = tempfile::Builder::new()
             .prefix(&format!(".{}-backup-", crate::brand::SLUG))
@@ -522,76 +567,119 @@ pub async fn export_saved_data(
         std::fs::File::open(&temp)
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
-        temp.persist(&destination)
-            .map_err(|e| format!("Could not save backup: {e}"))?;
+        temp.persist_noclobber(&destination).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                "The backup file already exists. Choose a new filename.".into()
+            } else {
+                format!("Could not save backup: {error}")
+            }
+        })?;
         Ok(json!({"sessions":ids.len(),"path":destination}))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Source URI is authoritative. Portable copies can also match by family and external ID.
+/// Match native sessions by both their URI and recorded provenance.
 fn matching_session(
     destination: &Connection,
     source: &Connection,
     row: &Row,
 ) -> Result<Option<i64>, String> {
-    let by_uri = sql(destination
-        .query_row(
-            "SELECT id FROM session WHERE source_uri=?",
-            [text(row, "source_uri")?],
-            |r| r.get(0),
-        )
-        .optional())?;
-    if by_uri.is_some() {
-        return Ok(by_uri);
-    }
-    let external = match row.get("external_id") {
-        Some(Value::Text(s)) if !s.trim().is_empty() => s,
-        _ => return Ok(None),
+    let uri = text(row, "source_uri")?;
+    let optional = |key| match row.get(key) {
+        Some(Value::Text(s)) if !s.trim().is_empty() => Some(s.as_str()),
+        _ => None,
     };
+    let external = optional("external_id");
+    let host = optional("host");
+    let started = optional("started_at");
     let family: String = sql(source.query_row(
         "SELECT family FROM agent WHERE id=?",
         [integer(row, "agent_id")?],
         |r| r.get(0),
     ))?;
-    let mut stmt = sql(destination.prepare("SELECT s.id FROM session s JOIN agent a ON a.id=s.agent_id WHERE a.family=? AND s.external_id=? ORDER BY s.id"))?;
-    let results = sql(stmt.query_map(params![family, external], |r| r.get::<_, i64>(0)))?;
-    let matches: Vec<i64> = sql(results.collect())?;
-    match matches.as_slice() {
-        [] => Ok(None), [id] => Ok(Some(*id)), _ => Err(format!("More than one saved session matches {external}. Resolve the duplicate before importing.")),
+    let existing = sql(destination.query_row(
+        "SELECT s.id,a.family,s.host,s.external_id,s.started_at FROM session s JOIN agent a ON a.id=s.agent_id WHERE s.source_uri=?",
+        [uri],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?, r.get::<_, Option<String>>(4)?)),
+    ).optional())?;
+    if let Some((id, old_family, old_host, old_external, old_started)) = existing {
+        let conflicting_start = started
+            .zip(old_started.as_deref())
+            .is_some_and(|(new, old)| new != old);
+        if old_family != family
+            || old_host.as_deref() != host
+            || old_external.as_deref() != external
+            || conflicting_start
+        {
+            return Err(
+                "The backup and library contain different sessions at the same source path.".into(),
+            );
+        }
+        return Ok(Some(id));
+    }
+    // A native identifier alone carries no machine or store identity.
+    // Synced copies can match across revision URIs via their portable ID.
+    let Some((portable_id, _)) = uri
+        .strip_prefix("hession-sync://")
+        .and_then(|uri| uri.split_once('/'))
+    else {
+        return Ok(None);
+    };
+    let Some(external) = external else {
+        return Ok(None);
+    };
+    let prefix = format!("hession-sync://{portable_id}/");
+    let mut stmt = sql(destination.prepare(
+        "SELECT s.id FROM session s JOIN agent a ON a.id=s.agent_id
+         WHERE a.family=?1 AND s.host IS ?2 AND s.external_id=?3
+           AND substr(s.source_uri,1,length(?4))=?4
+         ORDER BY s.id LIMIT 2",
+    ))?;
+    let candidates = sql(
+        stmt.query_map(params![family, host, external, prefix], |r| {
+            r.get::<_, i64>(0)
+        }),
+    )?;
+    match sql(candidates.collect::<rusqlite::Result<Vec<_>>>())?.as_slice() {
+        [] => Ok(None),
+        [id] => Ok(Some(*id)),
+        _ => Err("More than one saved session has this portable identity.".into()),
     }
 }
 /// Incoming rows paired with the saved session they replace, plus a token
 /// that detects changes between preview and import.
-type ImportPlan = (Vec<(Row, Option<i64>)>, String);
+type ImportPlan = (HashMap<i64, Option<i64>>, String);
 
 fn import_plan(
     destination: &Connection,
     source: &Connection,
-    ids: &[i64],
+    source_token: &str,
 ) -> Result<ImportPlan, String> {
-    let selected = rows(
+    let mut plan = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    source_token.hash(&mut hash);
+    token(destination, &[])?.hash(&mut hash);
+    visit_rows(
         source,
         "session",
         "WHERE id IN (SELECT id FROM selected_session) ORDER BY id",
-    )?;
-    let mut plan = Vec::new();
-    let mut seen = HashSet::new();
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    token(source, ids)?.hash(&mut hash);
-    token(destination, &[])?.hash(&mut hash);
-    for row in selected {
-        let matched = matching_session(destination, source, &row)?;
-        if let Some(id) = matched {
-            if !seen.insert(id) {
-                return Err("Multiple incoming sessions match the same saved session. Import them separately.".into());
+        |row| {
+            let matched = matching_session(destination, source, &row)?;
+            if let Some(id) = matched {
+                if !seen.insert(id) {
+                    return Err("Multiple incoming sessions match the same saved session. Import them separately.".into());
+                }
             }
-        }
-        matched.hash(&mut hash);
-        text(&row, "source_uri")?.hash(&mut hash);
-        plan.push((row, matched));
-    }
+            matched.hash(&mut hash);
+            text(&row, "source_uri")?.hash(&mut hash);
+            plan.insert(integer(&row, "id")?, matched);
+            Ok(())
+        },
+    )?;
     Ok((plan, format!("{:016x}", hash.finish())))
 }
 
@@ -607,10 +695,11 @@ pub async fn preview_data_import(
         different_file(Path::new(&path), &database)?;
         let tx = sql(destination.transaction())?;
         let source = open_backup(Path::new(&path), &tx)?;
-        let ids = selection(&source, &filters)?;
+        let ids = restore_selection(&source, &filters)?;
         select_ids(&source, &ids)?;
-        let (plan, import_token) = import_plan(&tx, &source, &ids)?;
-        let matches = plan.iter().filter(|(_, id)| id.is_some()).count();
+        let source_token = token(&source, &ids)?;
+        let (plan, import_token) = import_plan(&tx, &source, &source_token)?;
+        let matches = plan.values().filter(|id| id.is_some()).count();
         let mut result = summary_counts(&source, &ids)?;
         result["token"] = json!(import_token);
         result["matchingSessions"] = json!(matches);
@@ -637,14 +726,16 @@ fn copy_dimensions(destination: &Connection, source: &Connection) -> Result<IdMa
         ("repository", vec!["common_dir", "remote_url"], "WHERE id IN (SELECT repository_id FROM session_context WHERE session_id IN (SELECT id FROM selected_session))"),
     ] {
         let mut map = HashMap::new();
-        for mut row in rows(source, table, condition)? {
+        visit_rows(source, table, condition, |mut row| {
+            if map.len() >= MAX_RESTORE_ROWS { return Err("The backup contains too many rows to restore at once.".into()); }
             let old = integer(&row, "id")?;
             let predicate = keys.iter().map(|k| format!("\"{k}\" IS ?")).collect::<Vec<_>>().join(" AND ");
             let existing: Option<i64> = sql(destination.query_row(&format!("SELECT id FROM {table} WHERE {predicate} ORDER BY id LIMIT 1"), params_from_iter(keys.iter().map(|k| &row[*k])), |r| r.get(0)).optional())?;
             row.remove("id");
             let new = match existing { Some(id) => id, None => insert(destination, table, &row)? };
             map.insert(old, new);
-        }
+            Ok(())
+        })?;
         maps.insert(table, map);
     }
     Ok(maps)
@@ -676,29 +767,49 @@ pub async fn import_saved_data(
         let _guard = sync::acquire_data_management_for(&database)?;
         if mode != "keep" && mode != "replace" { return Err("Invalid import mode".into()); }
         let mut destination = open(&database)?;
-        let _writer = crate::db::user_write(&destination).map_err(|e| e.to_string())?;
         different_file(Path::new(&path), &database)?;
-        let tx = sql(destination.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        let source = open_backup(Path::new(&path), &tx)?;
-        let ids = selection(&source, &filters)?;
+        let source = open_backup(Path::new(&path), &destination)?;
+        let ids = restore_selection(&source, &filters)?;
         select_ids(&source, &ids)?;
-        let (plan, import_token) = import_plan(&tx, &source, &ids)?;
+        let source_token = token(&source, &ids)?;
+        let _writer = crate::db::user_write(&destination).map_err(|e| e.to_string())?;
+        let tx = sql(destination.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let (plan, import_token) = import_plan(&tx, &source, &source_token)?;
         verify_token(&import_token, &expected_token)?;
+        // An older backup carries no instructions about metadata introduced
+        // later. Preserve those fields when replacing a matching session.
+        let mut missing_optional = Vec::new();
+        for &table in OPTIONAL_DATA_TABLES {
+            if !has_table(&source, table)? { missing_optional.push(table); }
+        }
         sql(hession_core::indexing::maintenance(&tx))?;
         let mut inserted = 0;
         let mut replaced = 0;
         let mut skipped = 0;
         // Only copy dimensions belonging to sessions that will actually be imported.
-        for (row, matched) in &plan {
-            if mode == "keep" && matched.is_some() { sql(source.execute("DELETE FROM selected_session WHERE id=?", [integer(row, "id")?]))?; }
+        for (old, matched) in &plan {
+            if mode == "keep" && matched.is_some() {
+                sql(source.execute("DELETE FROM selected_session WHERE id=?", [old]))?;
+                skipped += 1;
+            }
         }
         let mut maps = copy_dimensions(&tx, &source)?;
         let mut session_map = HashMap::new();
         let mut changed_families = HashSet::new();
-        for (mut row, matched) in plan {
-            if mode == "keep" && matched.is_some() { skipped += 1; continue; }
+        visit_rows(&source, "session", "WHERE id IN (SELECT id FROM selected_session) ORDER BY id", |mut row| {
             let old = integer(&row, "id")?;
+            let matched = plan[&old];
+            let mut retained_metadata = Vec::new();
             if let Some(id) = matched {
+                for &table in &missing_optional {
+                    visit_rows(&tx, table, &format!("WHERE session_id={id}"), |row| {
+                        if retained_metadata.len() >= 10_000 {
+                            return Err("Too much saved metadata to replace this session at once.".into());
+                        }
+                        retained_metadata.push((table, row));
+                        Ok(())
+                    })?;
+                }
                 let (old_uri, old_family): (String, String) = sql(tx.query_row("SELECT s.source_uri,a.family FROM session s JOIN agent a ON a.id=s.agent_id WHERE s.id=?", [id], |r| Ok((r.get(0)?, r.get(1)?))))?;
                 changed_families.insert(old_family);
                 sql(tx.execute("DELETE FROM sync_state WHERE source_uri=?", [old_uri]))?;
@@ -707,7 +818,14 @@ pub async fn import_saved_data(
                 replaced += 1;
             } else { inserted += 1; }
             remap(&mut row, "agent_id", "agent", &maps)?;
-            remap(&mut row, "workspace_id", "workspace", &maps)?;
+            let uri = text(&row, "source_uri")?;
+            if uri.starts_with("hession-sync://") {
+                let cwd = match row.get("cwd") { Some(Value::Text(path)) => Some(path.as_str()), _ => None };
+                let workspace = db::restore_synced_workspace(&tx, uri, cwd).map_err(|error| error.to_string())?;
+                row.insert("workspace_id".into(), workspace.map_or(Value::Null, Value::Integer));
+            } else {
+                remap(&mut row, "workspace_id", "workspace", &maps)?;
+            }
             let family: String = sql(tx.query_row("SELECT family FROM agent WHERE id=?", [integer(&row, "agent_id")?], |r| r.get(0)))?;
             if !row.contains_key("is_subagent") {
                 let metadata = match row.get("raw_metadata_json") {
@@ -723,9 +841,12 @@ pub async fn import_saved_data(
             row.remove("id");
             if let Some(id) = matched { row.insert("id".into(), Value::Integer(id)); }
             let new = insert(&tx, "session", &row)?;
+            for (table, row) in retained_metadata { insert(&tx, table, &row)?; }
             session_map.insert(old, new);
-        }
+            Ok(())
+        })?;
         maps.insert("session", session_map);
+        let mut copied_rows = 0;
         for (table, condition, references) in [
             ("entry", "WHERE session_id IN (SELECT id FROM selected_session) ORDER BY id", vec![("session_id", "session")]),
             ("content_part", "WHERE entry_id IN (SELECT id FROM entry WHERE session_id IN (SELECT id FROM selected_session)) ORDER BY id", vec![("entry_id", "entry")]),
@@ -734,27 +855,40 @@ pub async fn import_saved_data(
             ("file_activity", "WHERE session_id IN (SELECT id FROM selected_session) ORDER BY id", vec![("session_id", "session"), ("entry_id", "entry"), ("tool_invocation_id", "tool_invocation")]),
             ("session_annotation", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
             ("session_tag", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
+            ("session_review", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
+            ("session_work_link", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
+            ("message_bookmark", "WHERE session_id IN (SELECT id FROM selected_session)", vec![("session_id", "session")]),
         ] {
+            if missing_optional.contains(&table) {
+                continue;
+            }
             let mut map = HashMap::new();
-            for mut row in rows(&source, table, condition)? {
+            visit_rows(&source, table, condition, |mut row| {
+                copied_rows += 1;
+                if copied_rows > MAX_RESTORE_ROWS { return Err("The backup contains too many rows to restore at once.".into()); }
                 let old = row.get("id").and_then(|v| if let Value::Integer(n) = v { Some(*n) } else { None });
                 for (key, parent) in &references { remap(&mut row, key, parent, &maps)?; }
                 row.remove("id");
+                if table == "message_bookmark" { row.remove("bookmark_key"); }
                 let new = insert(&tx, table, &row)?;
-                if let Some(id) = old { map.insert(id, new); }
-            }
+                if matches!(table, "entry" | "tool_invocation") {
+                    if let Some(id) = old { map.insert(id, new); }
+                }
+                Ok(())
+            })?;
             maps.insert(table, map);
         }
         for family in changed_families { sql(tx.execute("DELETE FROM sync_checkpoint WHERE family=?", [family]))?; }
         let mut pricing_count = 0;
         if include_pricing {
-            for row in rows(&source, "model_price_overrides", "")? {
+            visit_rows(&source, "model_price_overrides", "", |row| {
                 let exists: bool = sql(tx.query_row("SELECT EXISTS(SELECT 1 FROM model_price_overrides WHERE provider=? AND model_id=?)", params![text(&row, "provider")?, text(&row, "model_id")?], |r| r.get(0)))?;
-                if exists && mode == "keep" { continue; }
+                if exists && mode == "keep" { return Ok(()); }
                 sql(tx.execute("DELETE FROM model_price_overrides WHERE provider=? AND model_id=?", params![text(&row, "provider")?, text(&row, "model_id")?]))?;
                 insert(&tx, "model_price_overrides", &row)?;
                 pricing_count += 1;
-            }
+                Ok(())
+            })?;
             if pricing_count > 0 { crate::analytics::queue_recalculation(&tx)?; }
         }
         if replaced > 0 { reset_partial_downloads(&tx)?; }
@@ -835,6 +969,40 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO entry(id,session_id,ordinal,kind,search_text) VALUES(1,1,0,'message','Original text')",[]).unwrap();
         conn
+    }
+
+    #[test]
+    fn backup_matching_requires_a_compatible_source_identity() {
+        let source = library();
+        let destination = library();
+        source
+            .execute(
+                "UPDATE session SET external_id='native-id',host='workstation-b' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        destination
+            .execute(
+                "UPDATE session SET external_id='native-id',host='workstation-a' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        visit_rows(&source, "session", "WHERE id=1", |row| {
+            assert!(matching_session(&destination, &source, &row).is_err());
+            Ok(())
+        })
+        .unwrap();
+        source
+            .execute(
+                "UPDATE session SET source_uri='backup://another' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        visit_rows(&source, "session", "WHERE id=1", |row| {
+            assert_eq!(matching_session(&destination, &source, &row)?, None);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1009,7 +1177,12 @@ mod tests {
             let restored = open_backup(&path, &destination).unwrap();
             let selected = selection(&restored, &DataFilters::default()).unwrap();
             select_ids(&restored, &selected).unwrap();
-            let (plan, _) = import_plan(&destination, &restored, &selected).unwrap();
+            let (plan, _) = import_plan(
+                &destination,
+                &restored,
+                &token(&restored, &selected).unwrap(),
+            )
+            .unwrap();
             assert_eq!(plan.len(), ids.len());
             assert_eq!(
                 plan.iter().filter(|(_, matched)| matched.is_some()).count(),

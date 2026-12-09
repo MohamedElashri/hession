@@ -379,6 +379,9 @@ pub fn discover_source_files(family: &str) -> Vec<PathBuf> {
 fn discover_from_sources(sources: &[Source], family: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for src in sources.iter().filter(|s| s.family == family) {
+        if !crate::remote::guard_mirrored_path(&src.root.join(src.sub)) {
+            continue;
+        }
         match src.kind {
             SourceKind::Cline => cline::discover(&src.root, &mut out),
             SourceKind::Jsonl => walk_jsonl(&src.root.join(src.sub), &mut out),
@@ -424,6 +427,7 @@ fn discover_from_sources(sources: &[Source], family: &str) -> Vec<PathBuf> {
             }
         }
     }
+    out.retain(|file| safe_mirrored_source(family, file));
     out.sort();
     out.dedup();
     sort_by_mtime_desc(&mut out);
@@ -633,6 +637,27 @@ impl LocalCatalog {
         }
         Ok(stamp)
     }
+}
+
+fn safe_mirrored_source(family: &str, file: &Path) -> bool {
+    if !crate::remote::guard_mirrored_path(file)
+        || (is_database_file(file) && !crate::remote::published_database(file))
+    {
+        return false;
+    }
+    source_paths(family, file).iter().all(|path| {
+        if !crate::remote::guard_mirrored_path(path) {
+            return false;
+        }
+        // SQLite's SHM file is mutable bookkeeping and must not enter the
+        // source fingerprint. Check its location without hashing its bytes.
+        if !is_database_file(path) {
+            return true;
+        }
+        let mut shm = path.as_os_str().to_owned();
+        shm.push("-shm");
+        crate::remote::guard_mirrored_path(Path::new(&shm))
+    })
 }
 
 pub(crate) fn source_paths(family: &str, file: &Path) -> Vec<PathBuf> {
@@ -930,6 +955,15 @@ fn title_text(value: &Value) -> Option<&str> {
         .as_str()
         .map(str::trim)
         .filter(|title| !title.is_empty())
+}
+
+fn inferred_prompt_title(text: &str) -> Option<String> {
+    let title = hession_core::prompt_projection::user_text(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!title.is_empty() && !title.to_lowercase().contains("environment context"))
+        .then(|| title.chars().take(130).collect())
 }
 
 fn recorded_title(metadata: &Value) -> Option<&str> {
@@ -1626,6 +1660,9 @@ fn import_file_with_conn(
     pricing: &mut ImportPricing,
 ) -> Result<usize, String> {
     let (family, file) = split_source_uri(source_uri)?;
+    if !safe_mirrored_source(family, &file) {
+        return Err("The mirrored history or one of its sidecar paths is unsafe.".into());
+    }
     if stop_requested() {
         return Err("Import stopped".into());
     }
@@ -1879,7 +1916,7 @@ fn upsert_session(
         data.records
             .iter()
             .filter(|r| r.role.as_deref() == Some("user"))
-            .map(|r| {
+            .find_map(|r| {
                 let text = if family == "antigravity" {
                     r.body
                         .split_once("<USER_REQUEST>")
@@ -1889,14 +1926,8 @@ fn upsert_session(
                 } else {
                     &r.body
                 };
-                text.split_whitespace().collect::<Vec<_>>().join(" ")
+                inferred_prompt_title(text)
             })
-            .find(|s| {
-                !s.is_empty()
-                    && !s.to_lowercase().contains("environment context")
-                    && !s.contains("<environment_context>")
-            })
-            .map(|s| s.chars().take(130).collect::<String>())
     });
     let start = first_iso(metadata, &["started_at", "time_created", "timestamp"]).or_else(|| {
         data.records
@@ -1914,6 +1945,57 @@ fn upsert_session(
         .or_else(|| start.clone());
     let external = first_str(metadata, &["id", "session_id", "sessionId"])
         .unwrap_or_else(|| data.fallback_id.clone());
+    // Adopt the saved history when a remote mirror moves to its new directory.
+    // The old filename alone is insufficient because legacy aliases could collide.
+    if let Some((host, native_id)) = host
+        .as_deref()
+        .zip(first_str(metadata, &["id", "session_id", "sessionId"]))
+    {
+        if let Some(legacy) = crate::remote::legacy_mirror_uri(&data.uri, host) {
+            conn.execute(
+                "UPDATE session SET source_uri=?1 WHERE source_uri=?2 AND host=?3 AND external_id=?4
+                 AND agent_id IN (SELECT id FROM agent WHERE family=?5)
+                 AND NOT EXISTS(SELECT 1 FROM session WHERE source_uri=?1)",
+                params![data.uri,legacy,host,native_id,family],
+            ).map_err(|error| error.to_string())?;
+        }
+    }
+    // A native store can recycle a filename for a different conversation.
+    // Keep the earlier library row and annotations under a non-resumable URI.
+    if let Some(native_id) = first_str(metadata, &["id", "session_id", "sessionId"]) {
+        let previous = conn
+            .query_row(
+                "SELECT id,external_id,raw_metadata_json FROM session WHERE source_uri=?",
+                [&data.uri],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some((id, Some(previous_id), Some(previous_metadata))) = previous {
+            let previous_metadata: Value =
+                serde_json::from_str(&previous_metadata).unwrap_or(Value::Null);
+            if previous_id != native_id
+                && first_str(&previous_metadata, &["id", "session_id", "sessionId"]).as_deref()
+                    == Some(previous_id.as_str())
+            {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(format!("{}\0{previous_id}\0{id}", data.uri));
+                conn.execute(
+                    "UPDATE session SET source_uri=?1 WHERE id=?2",
+                    params![format!("hession-retired://{digest:x}/{id}"), id],
+                )
+                .map_err(|error| error.to_string())?;
+                conn.execute("DELETE FROM index_source_session WHERE session_id=?", [id])
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    }
     let is_subagent = hession_core::session_kind::is_subagent(family, &data.uri, metadata);
     conn.execute(
         "INSERT INTO session(agent_id,workspace_id,external_id,source_uri,source_format,cwd,title,started_at,last_event_at,
@@ -2117,6 +2199,9 @@ pub fn sync_all_with_progress(
     }) {
         if stop_requested() {
             break;
+        }
+        if !crate::remote::guard_mirrored_path(&source.root.join(codex_titles::INDEX_FILE)) {
+            continue;
         }
         if let Err(error) = codex_titles::reconcile(&mut conn, &source.root, epoch, &mut None) {
             failed.insert("codex".into());

@@ -2,27 +2,36 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { createRoot } from 'react-dom/client';
 import Markdown from './components/Markdown.jsx';
 import SessionSearch from './components/SessionSearch.jsx';
+import SessionReview from './components/SessionReview.jsx';
+import { ARCHIVE_LABELS, normalizeWorkLink } from './session-review.js';
 import TranscriptPagination from './components/TranscriptPagination.jsx';
 import ReadingControls, { PanelResize } from './components/ReadingControls.jsx';
 import { applyReadingWidths, createReadingLayout } from './reading-layout.js';
 import { createLibraryRefresh } from './library-refresh.js';
 import DeveloperSearch from './components/DeveloperSearch.jsx';
+import MessageBookmarks, { MessageBookmarkButton } from './components/MessageBookmarks.jsx';
+import OptionFilter from './components/OptionFilter.jsx';
 import {
-  ArrowRight, Bot, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Code2,
+  Archive, ArrowRight, Bookmark, Bot, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Code2,
   Copy, Download, FileCode2, Folder, GitBranch, Laptop, Layers3,
+  ListFilterPlus,
   LoaderCircle, Menu, MessageSquareText, PanelLeftClose, Plus, RefreshCw, Search,
   Server, Sparkles, Square, Star, Tag, Terminal, TrendingUp, User, X,
 } from 'lucide-react';
 import { api, hasTauriRuntime } from './api.js';
 import { save } from '@tauri-apps/plugin-dialog';
-import { exportFilename } from './export.js';
+import { exportFilename, transcriptFormats } from './export.js';
 import { BRAND, READY_EVENT, storageKey } from './brand.js';
 import { listen } from '@tauri-apps/api/event';
 import ExportSelect from './components/ExportSelect.jsx';
+import TranscriptExportDialog from './components/TranscriptExportDialog.jsx';
 import SyncMenu from './components/SyncMenu.jsx';
 import BrandMark from './components/BrandMark.jsx';
 import SettingsButton from './components/SettingsButton.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
+import SavedSearches from './components/SavedSearches.jsx';
+import { BranchSessions, QuickLook, QuickLookButton } from './components/SessionNavigationRead.jsx';
+import { readSavedSearches, savedSearchFilters, writeSavedSearches } from './saved-searches.js';
 import ShortcutHelp from './components/ShortcutHelp.jsx';
 import { createCommandRegistry, createNavigationCommands, focusAfterRender, isMacPlatform, keyboardEventContext, moveRegionFocus, SESSION_ITEM_SELECTOR, shortcutLabel } from './commands.js';
 import { createLiveCommands } from './live-state.js';
@@ -48,6 +57,15 @@ import { parseDate, filterSince, calendarDayDifference } from './dates.js';
 import { agentColors, familyLabel, shortPath } from './labels.js';
 
 const PAGE_SIZE=20;
+function matchesTranscriptToken(readToken, targetToken) {
+  if (!targetToken) return true;
+  if (targetToken.startsWith('b1:')) {
+    const fields = readToken?.split(':');
+    return fields?.[0] === 's1' && ('b1:' + fields.slice(1,7).join(':')) === targetToken;
+  }
+  return Boolean(readToken?.startsWith(targetToken + ':reading2:'));
+}
+const ARCHIVE_OPTIONS=Object.entries(ARCHIVE_LABELS).filter(([value])=>value!=='active').map(([value,label])=>({value,label}));
 const AnalyticsView=lazy(()=>import('./Analytics.jsx'));
 const ProjectsView=lazy(()=>import('./ProjectsView.jsx'));
 const SettingsDialog=lazy(()=>import('./components/SettingsDialog.jsx'));
@@ -72,22 +90,39 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   useEffect(()=>{window.dispatchEvent(new Event(READY_EVENT));},[]);
   const [sessions,setSessions]=useState([]),[total,setTotal]=useState(0),[agents,setAgents]=useState([]),[projects,setProjects]=useState([]);
   const [syncCheckpoints,setSyncCheckpoints]=useState([]),[syncMenuOpen,setSyncMenuOpen]=useState(false);
-  const [stats,setStats]=useState({sessions:0,entries:0,agents:0,files:0}),[detail,setDetail]=useState(null);
+  const [stats,setStats]=useState({sessions:0,entries:0,agents:0,files:0}),[loadedDetail,setDetail]=useState(null);
+  const [expandedTranscript,setExpandedTranscript]=useState(null);
+  const [entryRead,setEntryRead]=useState(null);
+  const entryReadPending=useRef(false);
+  const detail=useMemo(()=>expandedTranscript&&expandedTranscript.token===loadedDetail?.readToken
+    ? {...loadedDetail,entries:loadedDetail.entries.map(entry=>entry.id===expandedTranscript.entry.id?expandedTranscript.entry:entry)}
+    : loadedDetail,[loadedDetail,expandedTranscript]);
   const [searchEngine,setSearchEngine]=useState(()=>{try{return localStorage.getItem(storageKey('search-engine'))==='legacy'?'legacy':'developer';}catch{return 'developer';}});
+  const [developerResultMode,setDeveloperResultMode]=useState('sessions');
+  const [savedSearches,setSavedSearches]=useState(readSavedSearches);
+  const [savedSearchesOpen,setSavedSearchesOpen]=useState(false);
+  const [savedSearchRun,setSavedSearchRun]=useState(0);
+  const [quickLookId,setQuickLookId]=useState(null);
+  const [branchSessionsId,setBranchSessionsId]=useState(null);
   const [sourceJump,setSourceJump]=useState(null),[searchRevision,setSearchRevision]=useState(0);
   const [query,setQuery]=useState(''),[agentFilter,setAgentFilter]=useState(''),[projectFilter,setProjectFilter]=useState('');
   // '' = every machine, '@local' = this computer, otherwise an SSH host.
   const [hostFilter,setHostFilter]=useState('');
   const [starredOnly,setStarredOnly]=useState(false),[tagFilters,setTagFilters]=useState([]);
+  const [archiveScope,setArchiveScope]=useState('active');
+  const [reviewRevision,setReviewRevision]=useState(0);
   const [includeSubagents,setIncludeSubagents]=useState(false);
   const [tagDraft,setTagDraft]=useState(''),[annotationBusy,setAnnotationBusy]=useState(false);
   const [exportOpen,setExportOpen]=useState(false),[exportScope,setExportScope]=useState('filtered'),[exportFormat,setExportFormat]=useState('markdown'),[exportBusy,setExportBusy]=useState(false);
   const [exportProgress,setExportProgress]=useState({phase:'',done:0,total:0}),[exportStopping,setExportStopping]=useState(false);
+  const [includeExportTools,setIncludeExportTools]=useState(false),[exportError,setExportError]=useState('');
+  const [includeRawExport,setIncludeRawExport]=useState(false);
+  const [exportStopped,setExportStopped]=useState(false);
   const exportDialogRef=useRef(null);
   useEffect(()=>{
     if(!exportOpen)return;
     const previous=document.activeElement;
-    exportDialogRef.current?.querySelector('.export-select button')?.focus();
+    exportDialogRef.current?.querySelector('.export-select button:not(:disabled)')?.focus();
     return()=>{if(previous?.isConnected)previous.focus();};
   },[exportOpen]);
   const exportJobRef=useRef(null),starPendingRef=useRef(new Set());
@@ -129,13 +164,22 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [detailPage,setDetailPage]=useState(1); // A 1-based page number or 'last'.
   const transcriptRef=useRef(null),pageScroll=useRef(null);
   const [searchTarget,setSearchTarget]=useState(null);
-  const searchEntry=searchTarget?.entryId??null;
+  const searchSnapshotMatches=matchesTranscriptToken(detail?.readToken,searchTarget?.sessionToken);
+  const searchEntry=searchSnapshotMatches?(searchTarget?.entryId??null):null;
   const scrolledTarget=useRef(null);
   const [collapsedEntries,setCollapsedEntries]=useState(()=>new Set());
   const [copiedEntry,setCopiedEntry]=useState(null);
+  const [messageBookmarks,setMessageBookmarks]=useState(null);
+  const bookmarkSessionId=detail?.session.id;
+  const bookmarkReadToken=detail?.readToken;
+  const bookmarkEntry=useCallback(entry=>{
+    setMessageBookmarks({entry:{sessionId:bookmarkSessionId,entryId:entry.id,readToken:bookmarkReadToken??null}});
+  },[bookmarkSessionId,bookmarkReadToken]);
   const [settingsOpen,setSettingsOpen]=useState(false),[settingsTab,setSettingsTab]=useState('appearance');
   const [optionalFeatures,setOptionalFeatures]=useState({continuationEnabled:false});
   const [continuationOpen,setContinuationOpen]=useState(false);
+  const [continuationNote,setContinuationNote]=useState('');
+  const startContinuation=(note='')=>{setContinuationNote(note);setContinuationOpen(true);};
   useEffect(()=>{
     let active=true;
     api('get_optional_features').then(value=>{if(active)setOptionalFeatures(value);}).catch(()=>{});
@@ -157,15 +201,18 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [shownSelection,setShownSelection]=useState(selected);
   if(shownSelection!==selected){
     setShownSelection(selected);
+    setExpandedTranscript(null);
+    setEntryRead(null);
     setContinuationOpen(false);
     setResumeOpen(false);setResumeInfo(null);setResumeError('');setResumeCopied(false);setResumeTerminals([]);setResumeTerminal('');
     const target=sourceJump&&String(sourceJump.sessionId)===String(selected)?sourceJump:null;
-    setSearchTarget(target?{entryId:target.entryId}:null);setCollapsedEntries(new Set());setDetailPage(target?Math.floor(target.position/DETAIL_PAGE_SIZE)+1:1);setTagDraft('');
+    setSearchTarget(target?{entryId:target.entryId,sessionToken:target.sessionToken}:null);setCollapsedEntries(new Set());setDetailPage(target?Math.floor(target.position/DETAIL_PAGE_SIZE)+1:1);setTagDraft('');
   }
   // Back to the first page whenever the filters change.
   const developerSearchActive=searchEngine==='developer'&&Boolean(query.trim());
-  const developerFilters=useMemo(()=>({excludeSubagents:!includeSubagents,agent:agentFilter,project:projectFilter,models:modelFilters,tools:toolFilters,branch:branchFilter,host:hostFilter,since:timeFilter,starred:starredOnly,tags:tagFilters}),[includeSubagents,agentFilter,projectFilter,modelFilters,toolFilters,branchFilter,hostFilter,timeFilter,starredOnly,tagFilters]);
-  const filterKey=JSON.stringify([includeSubagents,searchEngine,query,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters]);
+  const workLink=useMemo(()=>normalizeWorkLink(query)||'',[query]);
+  const developerFilters=useMemo(()=>({excludeSubagents:!includeSubagents,agent:agentFilter,project:projectFilter,models:modelFilters,tools:toolFilters,branch:branchFilter,host:hostFilter,since:timeFilter,starred:starredOnly,tags:tagFilters,archiveScope,workLink}),[includeSubagents,agentFilter,projectFilter,modelFilters,toolFilters,branchFilter,hostFilter,timeFilter,starredOnly,tagFilters,archiveScope,workLink]);
+  const filterKey=JSON.stringify([includeSubagents,searchEngine,query,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters,archiveScope]);
   const [pageFilterKey,setPageFilterKey]=useState(filterKey);
   if(pageFilterKey!==filterKey){setPageFilterKey(filterKey);setPage(0);}
   const navigate=useCallback((patch,{replace=false}={})=>{
@@ -184,7 +231,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     setDetailPage(1);setDetail(null);setDetailError('');setDetailLoading(true);
     navigate({view:'sessions',selected:sessionId,selectionExplicit:true});
     setMobileNav(false);
-  },[navigate]);
+  },[navigate,setMobileNav]);
   const updateAnalyticsNavigation=useCallback(patch=>{
     navigate({analytics:{...navigationRef.current.analytics,...patch}},{replace:true});
   },[navigate]);
@@ -295,9 +342,10 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   },[]);
   const loadSessions=useCallback(async({silent=false}={})=>{
     const requestId=++sessionRequest.current;
+    if(developerSearchActive){setLoading(false);setLibraryReady(true);return true;}
     if(!silent)setLoading(true);
     try{
-      const sessionParams={includeSubagents,q:developerSearchActive?'':query,host:hostFilter,agent:agentFilter,project:projectFilter,model:modelFilters.join(','),branch:branchFilter,tool:toolFilters.join(','),since:filterSince(timeFilter),sort:sortOrder,starred:String(starredOnly),tags:tagFilters,limit:String(PAGE_SIZE),offset:String(page*PAGE_SIZE)};
+      const sessionParams={includeSubagents,q:query,host:hostFilter,agent:agentFilter,project:projectFilter,model:modelFilters.join(','),branch:branchFilter,tool:toolFilters.join(','),since:filterSince(timeFilter),sort:sortOrder,starred:String(starredOnly),tags:tagFilters,archiveScope,limit:String(PAGE_SIZE),offset:String(page*PAGE_SIZE)};
       const result=await api('search_sessions',sessionParams);
       if(requestId!==sessionRequest.current)return;
       setChanged(setSessions,result.sessions||[]);setTotal(result.total??result.sessions?.length??0);setLibraryReady(true);
@@ -312,11 +360,27 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       return true;
     }catch(e){if(requestId===sessionRequest.current){if(!(syncActiveRef.current&&isSyncLockError(e))){if(!silent){setSessions([]);setTotal(0);}setSyncError(e.message);}}return false;}
     finally{if(requestId===sessionRequest.current)setLoading(false);}
-  },[includeSubagents,query,developerSearchActive,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters,page,navigate]);
+  },[includeSubagents,query,developerSearchActive,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters,archiveScope,page,navigate]);
+
+  const reviewChanged=(id,action)=>{
+    if(action==='note') return;
+    if(action==='archive'&&String(navigationRef.current.selected)===String(id)){
+      navigate({selectionExplicit:true},{replace:true});
+    }
+    setReviewRevision(value=>value+1);
+  };
 
   useEffect(()=>{loadMeta();},[loadMeta]);
   useEffect(()=>{const timer=setInterval(()=>setCurrentTime(Date.now()),60000);return()=>clearInterval(timer);},[]);
-  useEffect(()=>{const t=setTimeout(loadSessions,query?180:0);return()=>clearTimeout(t);},[loadSessions,query]);
+  useEffect(()=>{
+    const t=setTimeout(loadSessions,developerSearchActive?0:query?180:0);
+    return()=>{
+      clearTimeout(t);
+      // Invalidate any outstanding list response when the search mode changes.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      sessionRequest.current++;
+    };
+  },[loadSessions,query,developerSearchActive,reviewRevision]);
   const detailCache=useRef(null);
   const detailForeground=useRef(null);
   const loadDetail=useCallback(async({silent=false,page=detailPage}={})=>{
@@ -434,43 +498,56 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     job.stopPromise=(async()=>{
       try{
         if(job.registered){const stopped=await api('cancel_export',{jobId:job.id});if(stopped)job.cancelled=true;}
-      }catch(e){if(!job.saved)setNotice(e.message);}
+      }catch(e){if(!job.saved)setExportError(e.message);}
     })();
     await job.stopPromise;
   };
   const runExport=async()=>{
     if(exportJobRef.current)return;
-    if(developerSearchActive&&exportScope==='filtered'){setNotice('Switch to Legacy search for filtered transcript exports, or choose the selected session or whole library.');return;}
+    if(developerSearchActive&&exportScope==='filtered'){setExportError('Switch to Legacy search for filtered transcript exports, or choose the selected session or whole library.');return;}
+    const exportSession=exportScope==='session'?detail?.session:null;
+    if(exportScope==='session'&&(!exportSession||isDetailLoading)){setExportError('Select a session to export.');return;}
+    const expectedSession=exportSession?{sourceUri:exportSession.source_uri,externalId:exportSession.external_id??null,readToken:detail.readToken}:null;
     const job={id:crypto.randomUUID(),cancelled:false};
     exportJobRef.current=job;
-    setExportBusy(true);setExportStopping(false);setExportProgress({phase:'Preparing export',done:0,total:0});
+    setExportBusy(true);setExportStopping(false);setExportStopped(false);setExportError('');setExportProgress({phase:'Preparing export',done:0,total:0});
     let unlisten;
     try{
-      const extension=exportFormat==='json'?'json':'md';
+      const {label,extension}=transcriptFormats[exportFormat];
       await api('begin_export',{jobId:job.id});job.registered=true;
       if(job.cancelled){await api('cancel_export',{jobId:job.id});return;}
       unlisten=await listen('export-progress',({payload})=>{if(payload.jobId===job.id&&!job.cancelled)setExportProgress({phase:payload.done<payload.total?`Writing session ${payload.done+1} of ${payload.total}${payload.entries?` · ${payload.entries.toLocaleString()} entries`:''}`:'Finishing export',done:payload.done,total:payload.total});});
       if(job.cancelled)return;
-      setExportProgress({phase:'Choose where to save',done:0,total:0});
-      const count=exportScope==='session'?1:exportScope==='library'?stats.sessions:total;
-      const path=await save({defaultPath:exportFilename(exportScope,detail?.session,count,exportFormat),filters:[{name:exportFormat==='json'?'JSON':'Markdown',extensions:[extension]}]});
+      const filters={includeSubagents,q:query,host:hostFilter,agent:agentFilter,project:projectFilter,models:modelFilters,branch:branchFilter,tools:toolFilters,since:filterSince(timeFilter),sort:sortOrder,starred:starredOnly,tags:tagFilters,archiveScope};
+      const preview=exportScope==='session'?null:await api('preview_transcript_export',{scope:exportScope,filters});
+      if(job.cancelled)return;
+      const count=preview?.count??1;
+      setExportProgress({phase:'Choose where to save',done:0,total:count});
+      const path=await save({defaultPath:exportFilename(exportScope,exportSession,count,exportFormat),filters:[{name:label,extensions:[extension]}]});
       if(!path||job.cancelled)return;
       setExportProgress({phase:'Writing export',done:0,total:count});
       job.saving=true;
       const result=await api('export_sessions',{
-        jobId:job.id,path,format:exportFormat,scope:exportScope,id:exportScope==='session'?detail?.session.id:null,includeStats,
-        filters:{includeSubagents,q:query,host:hostFilter,agent:agentFilter,project:projectFilter,models:modelFilters,branch:branchFilter,tools:toolFilters,since:filterSince(timeFilter),sort:sortOrder,starred:starredOnly,tags:tagFilters},
+        jobId:job.id,path,format:exportFormat,scope:exportScope,id:exportSession?.id??null,
+        includeStats:exportFormat!=='html'&&includeStats,includeToolBodies:exportFormat==='html'&&includeExportTools,
+        expectedSession,expectedRevision:preview?.revision??null,includeRaw:exportFormat!=='html'&&includeRawExport,filters,
       });
       job.saved=true;
       await job.stopPromise;
-      setExportOpen(false);setNotice(`Exported ${result.sessions} session${result.sessions===1?'':'s'}.`);
-    }catch(e){await job.stopPromise;setNotice(job.cancelled?'Export stopped.':e.message);}finally{
+      closeTranscriptExport();setNotice(result.warning||`Exported ${result.sessions} session${result.sessions===1?'':'s'}.`);
+    }catch(e){await job.stopPromise;if(!job.cancelled)setExportError(e.message);}finally{
       await job.stopPromise;
       unlisten?.();
       try{await api('finish_export',{jobId:job.id});}catch{/* already released by the backend */}
-      if(job.cancelled&&!job.saved)setNotice('Export stopped.');
+      if(job.cancelled&&!job.saved)setExportStopped(true);
       exportJobRef.current=null;setExportBusy(false);setExportStopping(false);
     }
+  };
+
+  const closeTranscriptExport=()=>{setExportOpen(false);setIncludeExportTools(false);setIncludeRawExport(false);setExportStopped(false);setExportError('');};
+  const changeExportFormat=format=>{
+    setExportFormat(format);setIncludeExportTools(false);setIncludeRawExport(false);setExportStopped(false);setExportError('');
+    if(format==='html')setExportScope('session');
   };
 
   const startSync=useCallback(async({mode='incremental',agent=''}={})=>{
@@ -481,7 +558,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     try{const s=await api('start_sync',{agent:agent||'',mode});setSync({...s,startedAt:new Date().toISOString(),mode,family:agent||null});}
     catch(e){setSync({running:false});setSyncError(e.message);}
     finally{syncLaunchPending.current=false;setSyncStarting(false);}
-  },[sync.running]);
+  },[sync.running,setSyncError]);
 
   useEffect(()=>{
     if(startupSyncHandled.current||!hasTauriRuntime()||!libraryReady||!syncStatusReady||view!=='sessions'||loading||settingsOpen)return;
@@ -525,7 +602,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     const resultId=p=>{try{const d=JSON.parse(p.data_json||'{}');return d.tool_use_id||d.call_id;}catch{return null;}};
     const duplicateResult=e=>e.parts?.length>0&&e.parts.every(p=>p.kind==='tool_result'&&shownResults.has(resultId(p)));
     return entries.filter(e=>{
-      if(e.id===searchEntry)return true;
+      if(e.id===searchEntry||e.deferred)return true;
       if(duplicateResult(e))return false;
       if(entryFilter==='user')return isTypedPrompt(e);
       if(entryFilter==='assistant')return e.role==='assistant';
@@ -536,29 +613,35 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   },[detail,entryFilter,searchEntry]);
   useLayoutEffect(()=>{
     if(detailLoading||!searchTarget||scrolledTarget.current===searchTarget)return;
+    if(!searchSnapshotMatches){
+      scrolledTarget.current=searchTarget;
+      requestAnimationFrame(()=>setNotice('The transcript changed. Refresh the results before opening this message.'));
+      return;
+    }
     const target=document.getElementById(`entry-${searchTarget.entryId}`);
     if(target){
       scrolledTarget.current=searchTarget;
       target.scrollIntoView({block:'center'});
     }
-  },[detail,detailLoading,searchTarget,transcriptView]);
-  const openSearchEntry=entry=>{
-    pageScroll.current=null;
-    setEntryFilter('all');setTranscriptView('log');setSearchTarget({entryId:entry.id});
-    setCollapsedEntries(previous=>{const next=new Set(previous);next.delete(entry.id);return next;});
-    setDetailPage(Math.floor(entry.position/DETAIL_PAGE_SIZE)+1);
-  };
+  },[detail,detailLoading,searchTarget,searchSnapshotMatches,transcriptView]);
+  const openSearchEntry=entry=>openSessionSource(selected,{entryId:entry.id,position:entry.position,sessionToken:entry.sessionToken});
   // Shared with search and project/file sources: positions are row offsets, not ordinals.
   const openSessionSource=(sessionId,source)=>{
     selectSession(sessionId);
+    if(source?.sessionToken===null&&source.entryId!=null){setNotice('Refresh the results before opening this message.');return;}
     if(!source||!Number.isInteger(source.entryId)||!Number.isInteger(source.position)||source.position<0)return;
     pageScroll.current=null;
-    setSourceJump({sessionId,entryId:source.entryId,position:source.position});
-    setEntryFilter('all');setTranscriptView('log');setSearchTarget({entryId:source.entryId});
+    setSourceJump({sessionId,entryId:source.entryId,position:source.position,sessionToken:source.sessionToken});
+    setEntryFilter('all');setTranscriptView('log');setSearchTarget({entryId:source.entryId,sessionToken:source.sessionToken});
     setCollapsedEntries(previous=>{const next=new Set(previous);next.delete(source.entryId);return next;});
-    setDetailPage(Math.floor(source.position/DETAIL_PAGE_SIZE)+1);
+    const page=Math.floor(source.position/DETAIL_PAGE_SIZE)+1;
+    setDetailPage(page);
+    if(String(selected)===String(sessionId)&&view==='sessions'){
+      if(page!==detailPage){detailRequest.current++;setDetailLoading(true);setDetailError('');}
+      else if(!matchesTranscriptToken(detail?.readToken,source.sessionToken))loadDetail();
+    }
   };
-  const openDeveloperResult=result=>openSessionSource(result.sessionId,{entryId:result.entryId,position:result.position});
+  const openDeveloperResult=result=>openSessionSource(result.sessionId,{entryId:result.entryId,position:result.position,sessionToken:result.sessionToken});
   const turns=useMemo(()=>buildConversation(detail?.entries),[detail?.entries]);
   const openTurn=id=>{setTranscriptView('conversation');requestAnimationFrame(()=>document.getElementById(`turn-${id}`)?.scrollIntoView({block:'start'}));};
   // Transcript pagination derived from the backend's total/limit/offset.
@@ -568,7 +651,21 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const detailSafePage=Math.min(detailTotalPages,Math.floor((detail?.offset??0)/detailLimit)+1);
   const hasSelectedDetail=Boolean(detail)&&String(detail.session.id)===String(selected);
   const isDetailLoading=detailLoading||(!hasSelectedDetail&&!detailError&&(Boolean(selected)||loading));
+  const loadDeferredEntry=async entry=>{
+    if(entryReadPending.current||!detail?.readToken)return;
+    entryReadPending.current=true;
+    const token=detail.readToken;
+    setEntryRead({id:entry.id,token,busy:true});
+    try{
+      const full=await api('read_transcript_entry',{sessionId:detail.session.id,entryId:entry.id,readToken:token});
+      setExpandedTranscript({token,entry:full});
+      setEntryRead(null);
+    }catch(error){setEntryRead({id:entry.id,token,error:error.message});}
+    finally{entryReadPending.current=false;}
+  };
   const gotoDetailPage=page=>{
+    setExpandedTranscript(null);
+    setEntryRead(null);
     setSearchTarget(null);setSourceJump(null);
     if(page===detailPage){
       if(detailError)loadDetail();
@@ -603,11 +700,69 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
 
   const syncLabel=syncStarting?'Starting…':syncStopping||sync.phase==='stopping'?'Stopping…':sync.running?(sync.phase==='mirroring'?'Refreshing SSH histories…':`Syncing ${sync.filesDone||0}/${sync.filesTotal||0}`):'Sync';
   const lastSyncText=metadataState['sync/checkpoints']==='loading'?'Loading…':metadataState['sync/checkpoints']==='error'?'Unavailable':latestSync?relativeAgo(latestSync,currentTime):'Never';
-  const filterDefaults=!(includeSubagents||timeFilter||modelFilters.length||branchFilter||toolFilters.length||starredOnly||tagFilters.length||hostFilter||agentFilter||projectFilter);
-  const clearAllFilters=()=>{setIncludeSubagents(false);setTimeFilter('');setModelFilters([]);setBranchFilter('');setToolFilters([]);setStarredOnly(false);setTagFilters([]);setHostFilter('');setAgentFilter('');setProjectFilter('');};
+  const filterDefaults=!(includeSubagents||timeFilter||modelFilters.length||branchFilter||toolFilters.length||starredOnly||tagFilters.length||hostFilter||agentFilter||projectFilter||archiveScope!=='active');
+  const clearAllFilters=()=>{setIncludeSubagents(false);setTimeFilter('');setModelFilters([]);setBranchFilter('');setToolFilters([]);setStarredOnly(false);setTagFilters([]);setHostFilter('');setAgentFilter('');setProjectFilter('');setArchiveScope('active');};
+  const showSearchResults=()=>navigate({view:'sessions',selected:null,selectionExplicit:true});
+  const revealNarrowSessionList=()=>{
+    if(window.matchMedia?.('(max-width: 760px)')?.matches)showSearchResults();
+  };
+  const updateQuery=value=>{
+    if(!value.trim()&&!navigationRef.current.selected)navigate({selectionExplicit:false},{replace:true});
+    setQuery(value);
+  };
+  const findWorkLink=url=>{
+    clearAllFilters();
+    setArchiveScope('all');
+    setQuery(url);
+    readingLayout.update({focusMode:false,listHidden:false,filtersHidden:false});
+    showSearchResults();
+    focusAfterRender('[aria-label="Search sessions"]');
+  };
   const showSessions=()=>navigate({view:'sessions',selectionExplicit:false});
+  const changeSearchEngine=engine=>{
+    setSearchEngine(engine);
+    try { localStorage.setItem(storageKey('search-engine'),engine); } catch { /* preference only */ }
+  };
+  const currentSearch=()=>savedSearchFilters({query,engine:searchEngine,mode:developerResultMode,host:hostFilter,
+    agent:agentFilter,project:projectFilter,since:timeFilter,branch:branchFilter,models:modelFilters,tools:toolFilters,
+    tags:tagFilters,starred:starredOnly,includeSubagents,archiveScope,sort:sortOrder});
+  const updateSavedSearches=values=>{
+    try { writeSavedSearches(values);setSavedSearches(values);return true; }
+    catch { return false; }
+  };
+  const runSavedSearch=({filters})=>{
+    setPaletteOpen(false);
+    setSavedSearchesOpen(false);
+    if(filters.engine==='developer'&&filters.query.trim())showSearchResults();
+    else showSessions();
+    readingLayout.update({focusMode:false,listHidden:false,filtersHidden:false});
+    changeSearchEngine(filters.engine);
+    setDeveloperResultMode(filters.mode);
+    setQuery(filters.query);
+    setHostFilter(filters.host);
+    setAgentFilter(filters.agent);
+    setProjectFilter(filters.project);
+    setTimeFilter(filters.since);
+    setBranchFilter(filters.branch);
+    setModelFilters(filters.models);
+    setToolFilters(filters.tools);
+    setTagFilters(filters.tags);
+    setStarredOnly(filters.starred);
+    setIncludeSubagents(filters.includeSubagents);
+    setArchiveScope(filters.archiveScope);
+    setSortOrder(filters.sort);
+    setPage(0);
+    setSavedSearchRun(value=>value+1);
+  };
+  const openPreviewedSession=id=>{
+    setQuickLookId(null);
+    setBranchSessionsId(null);
+    selectSession(id);
+    requestAnimationFrame(()=>document.querySelector('.detail-column')?.focus());
+  };
   const hostName=h=>h==='@local'?'This computer':h;
   const activeChips=[
+    archiveScope!=='active'&&{key:'archive',label:ARCHIVE_LABELS[archiveScope],clear:()=>setArchiveScope('active')},
     hostFilter&&{key:'host',icon:hostFilter==='@local'?<Laptop size={12}/>:<Server size={12}/>,label:hostName(hostFilter),clear:()=>setHostFilter('')},
     agentFilter&&{key:'agent',icon:<span className={`agent-dot ${agentColors[agentFilter]||'gray'}`}/>,label:familyLabel(agentFilter),clear:()=>setAgentFilter('')},
     projectFilter&&{key:'project',icon:<Folder size={12}/>,label:shortPath(projectFilter),title:projectFilter,clear:()=>setProjectFilter('')},
@@ -623,7 +778,9 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const commandRegistry=createCommandRegistry([
     {id:'palette.open',title:'Open command palette',shortcuts:['Mod+k'],allowInInput:true,run:()=>setPaletteOpen(true)},
     {id:'search.global',title:'Search all sessions',shortcuts:['/'],run:()=>{readingLayout.update({focusMode:false,filtersHidden:false});setView('sessions');focusAfterRender('[aria-label="Search sessions"]');}},
+    {id:'search.saved',title:'Manage saved searches',run:()=>setSavedSearchesOpen(true)},
     {id:'search.session',title:'Search this session',shortcuts:['Mod+f'],allowInInput:true,disabled:sessionUnavailable,run:()=>{readingLayout.update({searchVisible:true});focusAfterRender('[aria-label="Search this session"]');}},
+    {id:'message-bookmarks.open',title:'Open message bookmarks',run:()=>setMessageBookmarks({})},
     {id:'sidebar.toggle',title:'Toggle sidebar',shortcuts:['Mod+b'],run:()=>{
       if(layoutFlags.focusMode){readingLayout.update({focusMode:false,navHidden:false});setMobileNav(window.matchMedia('(max-width: 1100px)').matches);focusAfterRender('.nav-primary button');return;}
       if(window.matchMedia('(max-width: 1100px)').matches){setSidebarHidden(false);setMobileNav(value=>!value);}
@@ -649,6 +806,9 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       run:context=>moveRegionFocus(context.sessionList,SESSION_ITEM_SELECTOR,direction),
     })),
     {id:'list.open',title:'Open focused session',scope:'Session list',shortcuts:['Enter'],hidden:true,when:context=>context.onSessionCard,run:context=>context.target.click()},
+    {id:'list.quick-look',title:'Quick Look at focused session',scope:'Session list',shortcuts:[' '],hidden:true,
+      when:context=>view==='sessions'&&context.onSessionCard&&Boolean(context.target.dataset.sessionId)&&context.target.getAttribute('aria-disabled')!=='true',
+      run:context=>setQuickLookId(context.target.dataset.sessionId)},
     {id:'transcript.first',title:'First transcript page',disabled:()=>sessionUnavailable()||(detailSafePage<=1?'Already on the first page.':null),run:()=>gotoDetailPage(1)},
     {id:'transcript.previous',title:'Previous transcript page',disabled:()=>sessionUnavailable()||(detailSafePage<=1?'Already on the first page.':null),run:()=>gotoDetailPage(detailSafePage-1)},
     {id:'transcript.next',title:'Next transcript page',disabled:()=>sessionUnavailable()||(detailSafePage>=detailTotalPages?'Already on the last page.':null),run:()=>gotoDetailPage(detailSafePage+1)},
@@ -657,18 +817,18 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     {id:'export.open',title:'Export sessions',disabled:()=>exportBusy?'An export is already running.':null,run:()=>setExportOpen(true)},
     {id:'session.resume',title:'Resume selected session',disabled:sessionUnavailable,run:openResume},
     {id:'session.editor',title:'Open workspace in VS Code',disabled:sessionUnavailable,run:openInEditor},
-    {id:'session.continue',title:'Continue in another harness',disabled:()=>sessionUnavailable()||(!optionalFeatures.continuationEnabled?'Enable continuation in Settings first.':null),run:()=>setContinuationOpen(true)},
+    {id:'session.continue',title:'Continue in another harness',disabled:()=>sessionUnavailable()||(!optionalFeatures.continuationEnabled?'Enable continuation in Settings first.':null),run:()=>startContinuation()},
     {id:'history.refresh',title:'Refresh histories',disabled:()=>sync.running||syncStarting?'History refresh is already running.':null,run:()=>startSync()},
   ]);
   /* eslint-enable react-hooks/refs */
   useEffect(()=>{
     const onKeyDown=event=>{
-      const modalOpen=paletteOpen||shortcutsOpen||settingsOpen||exportOpen||resumeOpen||continuationOpen;
+      const modalOpen=paletteOpen||shortcutsOpen||settingsOpen||exportOpen||resumeOpen||continuationOpen||Boolean(messageBookmarks);
       commandRegistry.handleKeyDown(event,keyboardEventContext(event,{...keyboardContext,modalOpen}));
     };
     window.addEventListener('keydown',onKeyDown);
     return()=>window.removeEventListener('keydown',onKeyDown);
-  },[commandRegistry,keyboardContext,paletteOpen,shortcutsOpen,settingsOpen,exportOpen,resumeOpen,continuationOpen,sortOpen,syncMenuOpen,mobileNav]);
+  },[commandRegistry,keyboardContext,paletteOpen,shortcutsOpen,settingsOpen,exportOpen,resumeOpen,continuationOpen,messageBookmarks,sortOpen,syncMenuOpen,mobileNav]);
   const runPaletteAction=action=>{setPaletteOpen(false);requestAnimationFrame(action);};
   const navigateSidebar=event=>{
     if(!event.target.matches('.nav-item')||event.altKey||event.metaKey||event.ctrlKey||event.isComposing)return;
@@ -679,18 +839,24 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const readerActive=view==='sessions'&&Boolean(selected);
   return <div ref={layoutRoot} className={`app-shell ${sidebarHidden?'sidebar-hidden':''} ${readerActive?'has-selected-session':''} ${readerActive&&layoutFlags.focusMode?'reader-focus':''} ${readerActive&&layoutFlags.listHidden?'reader-list-hidden':''} ${readerActive&&layoutFlags.filtersHidden?'reader-filters-hidden':''} ${readerActive&&layoutFlags.headerHidden?'reader-header-hidden':''} ${readerActive&&layoutFlags.toolsHidden?'reader-tools-hidden':''} ${layoutFlags.searchVisible?'reader-search-open':''} ${detailTotalPages<=1?'reader-single-page':''}`}>
 
-    {paletteOpen&&<CommandPalette registry={commandRegistry} context={keyboardContext} projects={projects}
+    {paletteOpen&&<CommandPalette registry={commandRegistry} context={keyboardContext} projects={projects} savedSearches={savedSearches}
       onClose={()=>setPaletteOpen(false)} onExecute={id=>runPaletteAction(()=>commandRegistry.execute(id,keyboardContext))}
+      onSavedSearch={runSavedSearch}
       onSession={id=>runPaletteAction(()=>{selectSession(id);focusAfterRender('.detail-column');})}
       onProject={project=>runPaletteAction(()=>{showSessions();setProjectFilter(project.path);focusAfterRender('[aria-label="Search sessions"]');})}/>}
+    {savedSearchesOpen&&<SavedSearches searches={savedSearches} current={currentSearch()} onChange={updateSavedSearches} onRun={runSavedSearch} onClose={()=>setSavedSearchesOpen(false)}/>}
+    {quickLookId!=null&&<QuickLook key={quickLookId} sessionId={quickLookId} onOpen={openPreviewedSession} onClose={()=>setQuickLookId(null)}/>}
+    {branchSessionsId!=null&&<BranchSessions key={branchSessionsId} sessionId={branchSessionsId} includeSubagents={includeSubagents} onOpen={openPreviewedSession} onClose={()=>setBranchSessionsId(null)}/>}
     {shortcutsOpen&&<ShortcutHelp registry={commandRegistry} context={keyboardContext} onClose={()=>setShortcutsOpen(false)}/>}
+    {messageBookmarks&&<MessageBookmarks entry={messageBookmarks.entry} onClose={()=>setMessageBookmarks(null)}
+      onSaved={setNotice} onOpen={target=>{setMessageBookmarks(null);openSessionSource(target.sessionId,target);focusAfterRender('.transcript-scroll');}}/>}
     <Suspense fallback={<div className="export-backdrop" role="status"><span className="data-status"><LoaderCircle className="spin" size={16}/>Opening settings…</span></div>}>
       {settingsOpen&&<SettingsDialog initialTab={settingsTab} onClose={()=>setSettingsOpen(false)} onSectionChange={setSettingsTab}
         preferences={preferences} onAppearanceChange={updateAppearance} appearanceSaveError={appearanceSaveError}
         autoSync={autoSync} onAutoSyncChange={toggleAutoSync} onRefreshHistories={()=>startSync()} syncRunning={sync.running||syncStarting} indexing={indexing}
         onFeaturesChanged={setOptionalFeatures} onLibraryChanged={refreshSyncedData} onManagedDataChanged={refreshManagedData}
         onRemotesChanged={()=>loadMeta({silent:true})}/>}
-      {continuationOpen&&detail&&<ContinuationDialog sessionId={String(detail.session.id)} onClose={()=>setContinuationOpen(false)}/>}
+      {continuationOpen&&detail&&<ContinuationDialog sessionId={String(detail.session.id)} initialNote={continuationNote} onClose={()=>setContinuationOpen(false)}/>}
     </Suspense>
     {mobileNav&&<div className="sidebar-scrim" onClick={()=>setMobileNav(false)}/>}
     <aside className={`sidebar ${mobileNav?'sidebar-open':''}`} aria-label="Navigation" onKeyDown={navigateSidebar}
@@ -705,6 +871,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
         <button className={`nav-item ${view==='sessions'?'nav-active':''}`} aria-current={view==='sessions'?'page':undefined} onClick={showSessions}><MessageSquareText size={16}/><span>Sessions</span>{metadataState.stats==='ready'&&navCount(stats.sessions)}</button>
         <button className={`nav-item ${view==='live'?'nav-active':''}`} aria-current={view==='live'?'page':undefined} onClick={()=>setView('live')}><RefreshCw size={16}/><span>Live</span></button>
         <button className={`nav-item ${view==='analytics'?'nav-active':''}`} aria-current={view==='analytics'?'page':undefined} onClick={()=>setView('analytics')}><TrendingUp size={16}/><span>Analytics</span></button>
+        <button type="button" className="nav-item" onClick={()=>setMessageBookmarks({})}><Bookmark size={16}/><span>Message bookmarks</span></button>
         <button className={`nav-item ${view==='projects'?'nav-active':''}`} aria-current={view==='projects'?'page':undefined} onClick={()=>{setView('projects');setMobileNav(false);}}><FileCode2 size={16}/><span>Files and Git</span></button>
       </nav>
       <div className="sidebar-scroll">
@@ -773,11 +940,15 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
         <div className="content-area">
           <header className="toolbar">
             <button className="icon-button mobile-menu" onClick={()=>{setSidebarHidden(false);setMobileNav(true);}} aria-label="Open navigation"><Menu size={18}/></button>
-            <div className="search-wrap"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder={searchEngine==='developer'?'Words, "phrases", agent:codex, file:src/…':'Search titles, prompts, and transcripts'} aria-label="Search sessions" maxLength={4096} aria-describedby={developerSearchActive?'developer-search-help':undefined}/>{query&&<button className="clear-search" onClick={()=>setQuery('')} aria-label="Clear search"><X size={14}/></button>}</div>
-            <div className="search-engine-switch" role="group" aria-label="Search engine">{[['developer','Developer search'],['legacy','Legacy search']].map(([value,label])=><button type="button" key={value} aria-pressed={searchEngine===value} onClick={()=>{setSearchEngine(value);try{localStorage.setItem(storageKey('search-engine'),value);}catch{/* preference only */}}}>{label}</button>)}</div>
+            <div className="search-wrap"><Search size={15}/><input value={query} onChange={e=>updateQuery(e.target.value)} placeholder={searchEngine==='developer'?'Words, "phrases", agent:codex, file:src/…':'Search titles, prompts, and transcripts'} aria-label="Search sessions" maxLength={4096} aria-describedby={developerSearchActive?'developer-search-help':undefined}/>{query&&<button className="clear-search" onClick={()=>updateQuery('')} aria-label="Clear search"><X size={14}/></button>}</div>
+            <button type="button" className="filter-button saved-searches-button" onClick={()=>setSavedSearchesOpen(true)}><ListFilterPlus size={14}/><span>Saved searches</span></button>
+            <div className="search-engine-switch" role="group" aria-label="Search engine">{[['developer','Developer search'],['legacy','Legacy search']].map(([value,label])=><button type="button" key={value} aria-pressed={searchEngine===value} onClick={()=>changeSearchEngine(value)}>{label}</button>)}</div>
             <div className="toolbar-actions">
               <button type="button" className={`filter-button ${starredOnly?'filter-has-value':''}`} onClick={()=>setStarredOnly(v=>!v)} aria-pressed={starredOnly} title="Show starred sessions"><Star size={14} fill={starredOnly?'currentColor':'none'}/><span>Starred</span></button>
               <button type="button" className={`filter-button ${includeSubagents?'filter-has-value':''}`} onClick={()=>setIncludeSubagents(v=>!v)} aria-pressed={includeSubagents} title="Show background and subagent sessions"><Bot size={14}/><span>Show subagents</span></button>
+              <OptionFilter label="Session visibility" plural="Session visibility" icon={Archive} ariaLabel="Session visibility"
+                options={ARCHIVE_OPTIONS} anyLabel={ARCHIVE_LABELS.active} value={archiveScope==='active'?'':archiveScope}
+                onChange={value=>{setArchiveScope(value||'active');revealNarrowSessionList();}}/>
               <DateFilter value={timeFilter} onChange={setTimeFilter}/>
               <ModelFilter loading={metadataState.facets==='loading'} error={metadataState.facets==='error'} onRetry={loadMeta} models={facets.models} selected={modelFilters} onChange={setModelFilters}/>
               <BranchFilter loading={metadataState.facets==='loading'} error={metadataState.facets==='error'} onRetry={loadMeta} branches={facets.branches} selected={branchFilter} onChange={setBranchFilter}/>
@@ -794,20 +965,23 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
 
           <div className="browser-grid">
             <section className="session-column" aria-label="Sessions">
-              {developerSearchActive?<DeveloperSearch query={query} filters={developerFilters} selected={selected} onOpen={openDeveloperResult} onToggleStar={toggleSessionStar} starPending={starPending} refreshKey={`${reportRevision}:${searchRevision}`}/>:<>
+              {developerSearchActive?<DeveloperSearch key={`${savedSearchRun}:${reviewRevision}`} query={workLink?'':query} filters={developerFilters} mode={workLink?'sessions':developerResultMode} onModeChange={setDeveloperResultMode}
+                selected={selected} onOpen={openDeveloperResult} onQuickLook={setQuickLookId} onToggleStar={toggleSessionStar} starPending={starPending} refreshKey={`${reportRevision}:${searchRevision}`}/>:<>
               <div className="list-head">
                 <span className="list-count">{loading&&!sessions.length?'Loading…':`${total.toLocaleString()} ${query?'results':total===1?'session':'sessions'}`}</span>
                 <div className="sort-anchor" ref={sortAnchorRef}><button className="text-button" onClick={()=>setSortOpen(!sortOpen)} aria-expanded={sortOpen} aria-label="Sort sessions">{{recent:'Most recent',oldest:'Oldest',longest:'Longest',messages:'Most messages'}[sortOrder]}<ChevronDown size={13}/></button>{sortOpen&&<div className="sort-menu">{[{value:'recent',label:'Most recent'},{value:'oldest',label:'Oldest'},{value:'longest',label:'Longest'},{value:'messages',label:'Most messages'}].map(opt=><button key={opt.value} className={`sort-menu-item ${sortOrder===opt.value?'sort-menu-active':''}`} onClick={()=>{setSortOrder(opt.value);setSortOpen(false);}}><span>{opt.label}</span>{sortOrder===opt.value&&<Check size={13}/>}</button>)}</div>}</div>
                 <button type="button" className="icon-button" title="Export sessions" aria-label="Export sessions" onClick={()=>setExportOpen(true)}><Download size={15}/></button>
               </div>
+              {workLink&&<p className="developer-search-hint">Showing sessions linked to this PR or issue.</p>}
               <div className="session-list" data-session-list tabIndex={0} role="region" aria-label="Session list">
                 {loading&&<div className="session-loading" role="status" aria-live="polite">{[0,1,2,3].map(item=><div className="session-skeleton" key={item}><span className="skeleton-line skeleton-agent"/><span className="skeleton-line skeleton-title"/><span className="skeleton-line skeleton-meta"/></div>)}</div>}
                 {/* eslint-disable-next-line react-hooks/refs -- selectSession reads navigation state only when the button is clicked. */}
-                {!loading&&groups.map(g=><div className="date-group" key={g.label}><div className="date-label">{g.label}</div>{g.items.map(s=><div key={s.id} className="session-card-wrap"><button type="button" data-session-navigation className={`session-card ${String(selected)===String(s.id)?'session-selected':''}`} aria-current={String(selected)===String(s.id)?'true':undefined} onClick={()=>selectSession(s.id)}>
+                {!loading&&groups.map(g=><div className="date-group" key={g.label}><div className="date-label">{g.label}</div>{g.items.map(s=><div key={s.id} className="session-card-wrap"><button type="button" data-session-navigation data-session-id={s.id} className={`session-card ${String(selected)===String(s.id)?'session-selected':''}`} aria-current={String(selected)===String(s.id)?'true':undefined} onClick={()=>selectSession(s.id)}>
                   <div className="card-top"><span className={`agent-dot ${agentColors[s.agent]||'gray'}`}/><span className="card-agent">{s.product||familyLabel(s.agent)}</span>{Boolean(s.is_subagent)&&<span className="host-chip">Subagent</span>}{s.host&&<span className="host-chip" title={`Recorded on ${s.host}`}><Server size={10}/>{s.host}</span>}<span className="card-time">{parseDate(s.last_event_at||s.started_at)?.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})||'—'}</span></div>
                   <strong className="session-title">{s.title||'Untitled session'}</strong>
+                  {Boolean(s.archived)&&<span className="host-chip">Archived</span>}
                   <div className="card-meta"><span title={s.project||s.cwd}><Folder size={12}/>{shortPath(s.project||s.cwd)}</span>{s.branch&&<span><GitBranch size={12}/>{s.branch}</span>}{s.tags?.map(tag=><span className="tag-chip" key={tag}>{tag}</span>)}</div>
-                </button><button type="button" className={`card-star ${s.starred?'is-starred':''}`} aria-label={`${s.starred?'Unstar':'Star'} ${s.title||'session'}`} aria-pressed={Boolean(s.starred)} title={s.starred?'Unstar':'Star'} disabled={starPending.has(s.id)} onClick={e=>{e.stopPropagation();toggleSessionStar(s);}}><Star size={14} fill={s.starred?'currentColor':'none'}/></button></div>)}</div>)}
+                </button><QuickLookButton title={s.title} onClick={()=>setQuickLookId(s.id)}/><button type="button" className={`card-star ${s.starred?'is-starred':''}`} aria-label={`${s.starred?'Unstar':'Star'} ${s.title||'session'}`} aria-pressed={Boolean(s.starred)} title={s.starred?'Unstar':'Star'} disabled={starPending.has(s.id)} onClick={e=>{e.stopPropagation();toggleSessionStar(s);}}><Star size={14} fill={s.starred?'currentColor':'none'}/></button></div>)}</div>)}
                 {!loading&&!sessions.length&&<div className="empty-list"><div className="empty-orb"><MessageSquareText size={20}/></div><strong>{query||!filterDefaults?'No matching sessions':'Your library is empty'}</strong><p>{query||!filterDefaults?'Try another search or clear a filter.':'Refresh histories to import sessions from this computer and your SSH hosts.'}</p>{!filterDefaults?<button className="btn" onClick={clearAllFilters}>Clear filters</button>:!query&&<button className="btn primary" disabled={sync.running||syncStarting} onClick={()=>startSync()}><RefreshCw size={14}/>Refresh histories</button>}</div>}
               </div>
               {total>PAGE_SIZE&&<div className="list-footer"><span>{`${(page*PAGE_SIZE)+1}–${(page*PAGE_SIZE)+sessions.length} of ${total.toLocaleString()}`}</span><div className="pagination-controls"><button aria-label="Previous page" disabled={page===0||loading} onClick={()=>setPage(current=>Math.max(0,current-1))}><ChevronLeft size={14}/></button><button aria-label="Next page" disabled={(page+1)*PAGE_SIZE>=total||loading} onClick={()=>setPage(current=>current+1)}><ChevronRight size={14}/></button></div></div>}
@@ -830,11 +1004,17 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                       <button type="button" className="icon-button" title="Export this session" aria-label="Export this session" onClick={()=>{setExportScope('session');setExportOpen(true);}}><Download size={15}/></button>
                       <button type="button" className="btn" title={detail.session.host?`Open the workspace on ${detail.session.host} with VS Code Remote-SSH`:'Open the workspace in VS Code'} onClick={openInEditor}><Code2 size={14}/><span>VS Code</span></button>
                       <button type="button" className="btn primary" title="Resume this session in its agent CLI" onClick={openResume}><Terminal size={14}/><span>Resume</span></button>
-                      {optionalFeatures.continuationEnabled&&<button type="button" className="btn" title="Start a new session in another harness with reviewed context" onClick={()=>setContinuationOpen(true)}><ArrowRight size={14}/><span>Continue in…</span></button>}
+                      {optionalFeatures.continuationEnabled&&<button type="button" className="btn" title="Start a new session in another harness with reviewed context" onClick={()=>startContinuation()}><ArrowRight size={14}/><span>Continue in…</span></button>}
                     </div>
                   </div>
-                  <div className="detail-subline"><span className="mono" title={detail.session.cwd||detail.session.project}><Folder size={13}/>{detail.session.cwd||shortPath(detail.session.project)}</span>{detail.session.branch&&<span><GitBranch size={13}/>{detail.session.branch}</span>}{detail.session.model&&<span><Sparkles size={13}/>{detail.session.model}</span>}</div>
+                  <div className="detail-subline"><span className="mono" title={detail.session.cwd||detail.session.project}><Folder size={13}/>{detail.session.cwd||shortPath(detail.session.project)}</span>
+                    {detail.session.branch?.trim()&&(detail.session.project
+                      ? <button type="button" className="branch-session-button" title="Other sessions on this branch" aria-label="Other sessions on this branch" onClick={()=>setBranchSessionsId(detail.session.id)}><GitBranch size={13}/><span>{detail.session.branch}</span><ChevronDown size={11}/></button>
+                      : <span><GitBranch size={13}/>{detail.session.branch}</span>)}
+                    {detail.session.model&&<span><Sparkles size={13}/>{detail.session.model}</span>}</div>
                   <div className="session-annotations">{(detail.session.tags||[]).map(tag=><button type="button" className="tag-chip removable" key={tag} disabled={annotationBusy} title={`Remove tag ${tag}`} aria-label={`Remove tag ${tag}`} onClick={()=>updateAnnotations({tags:detail.session.tags.filter(t=>t!==tag)})}>{tag}<X size={11}/></button>)}<form className="tag-form" onSubmit={e=>{e.preventDefault();if(tagDraft.trim())updateAnnotations({tags:[...(detail.session.tags||[]),tagDraft.trim()]});}}><Tag size={12}/><input value={tagDraft} onChange={e=>setTagDraft(e.target.value)} maxLength={80} placeholder="Add tag" aria-label="New session tag" disabled={annotationBusy}/></form></div>
+                  <SessionReview key={detail.session.id} sessionId={detail.session.id} onChange={reviewChanged} onFind={findWorkLink}
+                    onUseNote={optionalFeatures.continuationEnabled?startContinuation:undefined}/>
                 </div>
                 <div className="transcript-toolbar">
                   <div className="segmented" role="tablist" aria-label="Transcript view">
@@ -850,7 +1030,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                   {isDetailLoading?<div className="transcript-empty" role="status"><LoaderCircle className="spin" size={18}/><strong>Loading transcript page…</strong></div>
                   :detailError?<div className="transcript-empty" role="alert"><strong>{detailError}</strong><button type="button" className="btn" onClick={()=>loadDetail()}>Retry</button></div>
                   :<>
-                  {transcriptView==='conversation'&&(turns.length?<Conversation turns={turns} agentName={detail.session.product||familyLabel(detail.session.agent)} agentColor={agentColors[detail.session.agent]||'gray'}/>:<div className="transcript-empty"><div className="empty-orb"><MessageSquareText size={20}/></div><strong>No conversation on this page</strong><span>Open the full log to see this page&apos;s events.</span></div>)}
+                  {transcriptView!=='log'&&detail.entries.some(entry=>entry.deferred)&&<div className="event-note">Some entries need to be opened individually. <button type="button" className="text-button" onClick={()=>{setEntryFilter('all');setTranscriptView('log');}}>Open full log</button></div>}
+                  {transcriptView==='conversation'&&(turns.length?<Conversation turns={turns} agentName={detail.session.product||familyLabel(detail.session.agent)} agentColor={agentColors[detail.session.agent]||'gray'} onBookmark={bookmarkEntry}/>:<div className="transcript-empty"><div className="empty-orb"><MessageSquareText size={20}/></div><strong>No conversation on this page</strong><span>Open the full log to see this page&apos;s events.</span></div>)}
                   {transcriptView==='prompts'&&(turns.some(t=>t.prompt)?<PromptIndex turns={turns} onOpen={openTurn}/>:<div className="transcript-empty"><div className="empty-orb"><User size={20}/></div><strong>No prompts on this page</strong><span>The agent continued without a new prompt here.</span></div>)}
                   {transcriptView==='log'&&detailEntries.map(e=>{
                     const role=e.role||'event';const isAssistant=role==='assistant';const isUser=role==='user';
@@ -861,16 +1042,25 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                     const toolOnly=!textParts.length&&hasToolActivity(e);
                     const kind=role==='tool'||toolOnly?'tool':isUser?'user':isAssistant?'assistant':'system';
                     return <article id={`entry-${e.id}`} className={`transcript-entry ${kind}-entry ${e.id===searchEntry?'search-target':''}`} key={e.id}>
-                      <div className="message-head" onClick={()=>toggleCollapse(e.id)} role="button" tabIndex={0} aria-expanded={!isCollapsed} title={isCollapsed?'Expand':'Collapse'} onKeyDown={ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggleCollapse(e.id);}}}>
+                      <div className="message-head">
+                        <button type="button" className="message-expander" onClick={()=>toggleCollapse(e.id)} aria-expanded={!isCollapsed} title={isCollapsed?'Expand':'Collapse'}>
                         <span className="message-avatar">{kind==='user'?<User size={13}/>:kind==='assistant'?<Bot size={13}/>:<Terminal size={12}/>}</span>
                         <strong>{kind==='user'?'You':kind==='assistant'?(detail.session.product||'Agent'):kind==='tool'?'Tool output':'Event'}</strong>
                         {kind==='system'&&e.kind&&<span className="event-kind">{e.kind.replaceAll('_',' ')}</span>}
                         <span className="message-time">{e.occurred_at?parseDate(e.occurred_at)?.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):''}</span>
                         {isCollapsed&&<span className="collapsed-preview">{firstText||special[0]?.text||toolsVisible[0]?.tool_name||''}</span>}
-                        <button className="copy-entry" onClick={ev=>{ev.stopPropagation();copyEntry(e);}} title="Copy as Markdown" aria-label="Copy message as Markdown">{copiedEntry===e.id?<Check size={13}/>:<Copy size={13}/>}</button>
                         <ChevronDown size={14} className={`message-collapse-chevron ${isCollapsed?'collapsed':''}`}/>
+                        </button>
+                        <button type="button" className="copy-entry" disabled={e.deferred} onClick={()=>copyEntry(e)} title="Copy as Markdown" aria-label="Copy message as Markdown">{copiedEntry===e.id?<Check size={13}/>:<Copy size={13}/>}</button>
+                        {kind!=='system'&&<MessageBookmarkButton onClick={()=>bookmarkEntry(e)}/>}
                       </div>
                       {!isCollapsed&&<div className="message-content">
+                        {e.deferred&&<div className="event-note">
+                          <button type="button" className="btn" disabled={entryRead?.busy&&entryRead?.token===detail.readToken} onClick={()=>loadDeferredEntry(e)}>
+                            {entryRead?.id===e.id&&entryRead?.token===detail.readToken&&entryRead.busy?'Loading entry…':'Load full entry'}
+                          </button>
+                          {entryRead?.id===e.id&&entryRead?.token===detail.readToken&&entryRead.error&&<p role="alert">{entryRead.error}</p>}
+                        </div>}
                         {textParts.map((p,j)=>kind==='tool'?<TextPanel key={p.id||j} label="Tool output" text={p.text}/>:<div className="message-text markdown-body" key={p.id||j}><Markdown text={p.text}/></div>)}
                         {special.map((p,j)=><TextPanel key={p.id||j} label={p.kind==='tool_result'?'Tool output':p.kind.replaceAll('_',' ')} text={p.kind==='tool_result'&&p.text!=null?p.text:p.data_json?formatData(p.data_json):p.text||'Tool activity recorded'}/>)}
                         {toolsVisible.map(t=><ToolActivity key={t.id} tool={t} initiallyOpen/>)}
@@ -888,7 +1078,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
         </div>
       )}
     </main>
-    {exportOpen&&<div className="export-backdrop" onClick={e=>{if(e.target===e.currentTarget&&!exportBusy)setExportOpen(false);}}><div ref={exportDialogRef} className="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-title" onKeyDown={e=>{if(e.key==='Escape'&&!exportBusy)setExportOpen(false);if(e.key==='Tab'){const controls=Array.from(e.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled)'));const first=controls[0],last=controls.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}}}><div className="export-heading"><h2 id="export-title">Export sessions</h2><button type="button" className="icon-button" aria-label="Close export" disabled={exportBusy} onClick={()=>setExportOpen(false)}><X size={17}/></button></div><ExportSelect label="Export scope" value={exportScope} disabled={exportBusy} onChange={setExportScope} options={[{value:'session',label:'Selected session',disabled:!detail||isDetailLoading},{value:'filtered',label:developerSearchActive?'Filtered view (Legacy search only)':`Filtered view (all ${total.toLocaleString()} matches)`,disabled:developerSearchActive},{value:'library',label:'Whole library'}]}/><ExportSelect label="Format" value={exportFormat} disabled={exportBusy} onChange={setExportFormat} options={[{value:'markdown',label:'Markdown (.md)'},{value:'json',label:'JSON (.json)'}]}/><label className="export-stats"><input type="checkbox" checked={includeStats} disabled={exportBusy} onChange={e=>{setIncludeStats(e.target.checked);try{localStorage.setItem(storageKey('export-stats'),String(e.target.checked));}catch{setNotice('Could not save the export preference.');}}}/>Include session stats (tokens, estimated cost, duration, turns, tools)</label><p>Exports include full transcripts, bookmarks, and tags.</p>{developerSearchActive&&<p>Switch to Legacy search for filtered transcript exports. Selected-session and whole-library exports remain available.</p>}{exportBusy&&<div className="export-progress-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={16}/><span>{exportStopping?'Stopping export…':exportProgress.phase}{!exportStopping&&exportProgress.total>0?` · ${exportProgress.done} / ${exportProgress.total}`:''}</span></div>}{exportBusy&&exportProgress.total>0&&<progress className="export-progress-bar" value={exportProgress.done} max={exportProgress.total} aria-label="Export progress"/>}<div className="export-actions">{exportBusy&&<button type="button" className="btn" disabled={exportStopping} onClick={stopExport}><X size={14}/>{exportStopping?'Stopping…':'Stop export'}</button>}<button type="button" className="btn primary" disabled={exportBusy||(developerSearchActive&&exportScope==='filtered')||(exportScope==='session'&&(!detail||isDetailLoading))} onClick={runExport}>{exportBusy?<LoaderCircle className="spin" size={14}/>:<Download size={14}/>} {exportBusy?'Exporting…':'Save export'}</button></div></div></div>}
+    {exportOpen&&<TranscriptExportDialog dialogRef={exportDialogRef} scope={exportScope} format={exportFormat} busy={exportBusy} stopping={exportStopping} stopped={exportStopped} progress={exportProgress}
+      developerSearch={developerSearchActive} total={total} session={!isDetailLoading?detail?.session:null} includeStats={includeStats} includeTools={includeExportTools} includeRaw={includeRawExport} error={exportError}
+      onScope={scope=>{setExportScope(scope);setExportError('');}} onFormat={changeExportFormat} onTools={setIncludeExportTools} onRaw={setIncludeRawExport}
+      onStats={value=>{setIncludeStats(value);try{localStorage.setItem(storageKey('export-stats'),String(value));}catch{setExportError('Could not save the export preference.');}}}
+      onSave={runExport} onStop={stopExport} onClose={closeTranscriptExport}/>}
     {resumeOpen&&<div className="export-backdrop" onClick={e=>{if(e.target===e.currentTarget&&!resumeBusy)setResumeOpen(false);}}><div ref={resumeDialogRef} className="export-dialog resume-dialog" role="dialog" aria-modal="true" aria-labelledby="resume-title" onKeyDown={e=>{if(e.key==='Escape'&&!resumeBusy)setResumeOpen(false);}}><div className="export-heading"><h2 id="resume-title">Resume session</h2><button type="button" className="icon-button" aria-label="Close resume" disabled={resumeBusy} onClick={()=>setResumeOpen(false)}><X size={17}/></button></div>{detail&&<p className="resume-sub">{familyLabel(detail.session.agent)} · {detail.session.title||'Untitled session'}</p>}{resumeTerminals.length>0&&<ExportSelect label="Terminal" value={resumeTerminal} disabled={resumeBusy} onChange={changeResumeTerminal} options={resumeTerminals.map(t=>({value:t.id,label:t.available?t.label:`${t.label} — not installed`,disabled:!t.available}))}/>}{resumeBusy&&!resumeInfo&&<div className="export-progress-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={16}/><span>Preparing resume command…</span></div>}{resumeInfo?.displayCommand&&<pre className="resume-command">{resumeInfo.displayCommand}</pre>}{resumeInfo?.host?<p className="resume-meta">Runs on <strong>{resumeInfo.host}</strong> over SSH, in {detail?.session.cwd||'the home directory'}.</p>:resumeInfo?.cwd&&<p className="resume-meta">Working directory: {resumeInfo.cwd}{resumeInfo.cwdFallback?' (fallback)':''}</p>}{resumeInfo?.cliFound===false&&<p className="resume-meta resume-warn">Agent CLI not found. Install it or copy the command above into a terminal.</p>}{resumeInfo?.sourceExists===false&&<p className="resume-meta resume-warn">Original session file is missing; the agent may report it as not found.</p>}{(resumeInfo?.warnings||[]).map(w=><p key={w} className="resume-meta resume-warn">{w}</p>)}{resumeError&&<div className="error-strip"><CircleHelp size={15}/><span>{resumeError}</span><button onClick={()=>setResumeError('')} aria-label="Dismiss"><X size={14}/></button></div>}<div className="export-actions"><button type="button" className="btn" disabled={resumeBusy||!(resumeInfo?.displayCommand)} onClick={copyResumeCommand}>{resumeCopied?<Check size={14}/>:<Copy size={14}/>}{resumeCopied?'Copied':'Copy command'}</button><button type="button" className="btn primary" disabled={resumeBusy||!resumeInfo} onClick={launchResume}>{resumeBusy?<LoaderCircle className="spin" size={14}/>:<Terminal size={14}/>}{resumeBusy?'Working…':'Resume in terminal'}</button></div></div></div>}
   </div>;
 }

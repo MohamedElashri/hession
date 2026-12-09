@@ -7,6 +7,9 @@
 import sample from './fixtures.json';
 import appPackage from '../../package.json' with { type: 'json' };
 import { liveEntrySummary } from '../live-state.js';
+import { storageKey } from '../brand.js';
+import { normalizeWorkLink } from '../session-review.js';
+import { downloadSampleHtml } from './preview-transcript.js';
 
 // Fetched rather than imported: a real library can be tens of megabytes, more
 // than Vite will transform into a module.
@@ -14,6 +17,45 @@ const local = await fetch(new URL('./fixtures.local.json', import.meta.url))
   .then((response) => (response.ok ? response.json() : null))
   .catch(() => null);
 const fixtures = local ?? sample;
+const transcriptExports = new Map();
+
+const VISIBLE_CONVERSATION_KINDS = new Set([
+  'message', 'text', 'user', 'assistant', 'user_message', 'agent_message',
+  'task', 'user_feedback', 'user_feedback_diff', 'completion_result',
+  'followup', 'plan_mode_respond', 'USER_INPUT',
+]);
+
+function quickLook({ id }) {
+  const detail = fixtures.details[id];
+  if (!detail) throw 'Session not found';
+  const preview = (role, fromEnd) => {
+    const visible = entry => entry.role === role && VISIBLE_CONVERSATION_KINDS.has(entry.kind)
+      && entry.parts?.some(part => part.kind === 'text' && part.text?.trim());
+    const entry = fromEnd ? detail.entries.findLast(visible) : detail.entries.find(visible);
+    if (!entry) return null;
+    const parts = entry.parts.filter(part => part.kind === 'text' && part.text?.trim());
+    let text = '', length = 0;
+    for (const character of parts.slice(0, 16).map(part => part.text.trim()).join('\n\n')) {
+      if (length === 1200) return { text, truncated: true };
+      text += character;
+      length++;
+    }
+    return { text, truncated: parts.length > 16 };
+  };
+  return { title: detail.session.title, firstPrompt: preview('user', false), latestReply: preview('assistant', true) };
+}
+
+function branchSessions({ id, includeSubagents }) {
+  const source = state.sessions.find(session => String(session.id) === String(id));
+  if (!source) throw 'Session not found';
+  const workspaceId = fixtures.details[id]?.session?.workspace_id;
+  if (!source.branch?.trim() || workspaceId == null) return { branch: null, sessions: [], hasMore: false };
+  const matches = state.sessions.filter(session => String(session.id) !== String(id)
+    && fixtures.details[session.id]?.session?.workspace_id === workspaceId && session.host === source.host
+    && session.branch === source.branch && (includeSubagents || !session.is_subagent) && (source.archived || !session.archived))
+    .sort((a, b) => new Date(b.last_event_at || b.started_at) - new Date(a.last_event_at || a.started_at) || b.id - a.id);
+  return { branch: source.branch, sessions: matches.slice(0, 12), hasMore: matches.length > 12 };
+}
 
 function recentLocal({ agent = '', project = '', since = '', limit = 50, offset = 0 }) {
   const rows = fixtures.sessions.filter(session => !session.host && !String(session.source_uri || '').startsWith('hession-sync://')
@@ -85,8 +127,13 @@ function previewActivity({ workspaceId, reportedPath, page }) {
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const reviewStorageKey = storageKey(`preview-session-review-${fixtures.generatedAt || 'fixtures'}`);
+const reviews = (() => {
+  try { return new Map(JSON.parse(localStorage.getItem(reviewStorageKey) || '[]')); }
+  catch { return new Map(); }
+})();
 const state = {
-  sessions: fixtures.sessions.map((s) => ({ ...s })),
+  sessions: fixtures.sessions.map((s) => ({ ...s, archived: reviews.get(String(s.id))?.archived || false })),
   hosts: (fixtures.facets.hosts || []).map((h) => ({ name: h.value, enabled: true, lastSync: fixtures.generatedAt, agents: ['claude', 'codex'] })),
   terminal: 'default',
   customPath: null,
@@ -97,10 +144,13 @@ let callbacks = 0;
 
 function search(args) {
   const q = (args.q || '').toLowerCase();
+  const workLink = normalizeWorkLink(args.q || '');
   const models = (args.model || '').split(',').filter(Boolean);
   const tools = (args.tool || '').split(',').filter(Boolean);
   let rows = state.sessions.filter((s) => {
     if (!args.includeSubagents && s.is_subagent) return false;
+    const archiveScope = args.archiveScope || 'active';
+    if (archiveScope === 'active' && s.archived || archiveScope === 'archived' && !s.archived) return false;
     const detail = fixtures.details[s.id];
     if (args.host === '@local' ? s.host : args.host && s.host !== args.host) return false;
     if (args.agent && s.agent !== args.agent) return false;
@@ -111,6 +161,7 @@ function search(args) {
     if (args.starred === 'true' && !s.starred) return false;
     if ((args.tags || []).some((t) => !(s.tags || []).includes(t))) return false;
     if (args.since && new Date(s.last_event_at) < new Date(args.since)) return false;
+    if (workLink) return Boolean(reviews.get(String(s.id))?.links.includes(workLink));
     if (q && !`${s.title} ${s.cwd} ${detail?.entries.map((e) => e.parts?.map((p) => p.text).join(' ')).join(' ')}`.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -119,6 +170,50 @@ function search(args) {
   rows = rows.sort(order[args.sort] || ((a, b) => time(b) - time(a)));
   const offset = Number(args.offset || 0);
   return { sessions: rows.slice(offset, offset + Number(args.limit || 20)), total: rows.length };
+}
+
+function readReview({ id }) {
+  if (!state.sessions.some(session => String(session.id) === String(id))) throw 'Session no longer available.';
+  return reviews.get(String(id)) || { note: '', archived: false, links: [], token: 'preview-0' };
+}
+
+function editReview({ id, token, edit }) {
+  const previous = readReview({ id });
+  if (previous.token !== token) throw 'Session details changed. Reload them before saving.';
+  const updated = { ...previous, token: `preview-${crypto.randomUUID()}` };
+  switch (edit.action) {
+    case 'note': updated.note = edit.note.trim(); break;
+    case 'archive': updated.archived = edit.archived; break;
+    case 'add_link': {
+      const link = normalizeWorkLink(edit.url);
+      if (!link) throw 'Paste a supported work link.';
+      if (updated.links.includes(link)) return previous;
+      if (updated.links.length >= 20) throw 'A session can have up to 20 work links. Remove one before adding another.';
+      updated.links = [...updated.links, link].sort();
+      break;
+    }
+    case 'remove_link': updated.links = updated.links.filter(link => link !== edit.url); break;
+    default: throw 'Unknown session edit.';
+  }
+  const next = new Map(reviews).set(String(id), updated);
+  localStorage.setItem(reviewStorageKey, JSON.stringify([...next]));
+  reviews.set(String(id), updated);
+  state.sessions.find(session => String(session.id) === String(id)).archived = updated.archived;
+  return updated;
+}
+
+function searchLinkedSessions({ request }) {
+  const { filters, limit, cursor } = request;
+  if (!filters.workLink) throw { kind: 'preview', message: 'Developer search uses the desktop SQLite service. Switch to Legacy search in this browser preview.' };
+  const offset = Number(cursor || 0);
+  const { sessions, total } = search({ includeSubagents: !filters.excludeSubagents, q: filters.workLink, agent: filters.agent,
+    project: filters.project, host: filters.host, branch: filters.branch, since: filters.since, tags: filters.tags,
+    model: (filters.models || []).join(','), tool: (filters.tools || []).join(','), starred: String(filters.starred),
+    archiveScope: filters.archiveScope, offset, limit });
+  return { results: sessions.map(session => ({ sessionId: session.id, title: session.title, agent: session.agent,
+    project: session.project, host: session.host, activityAt: session.last_event_at, starred: session.starred,
+    tags: session.tags, archived: session.archived, matchingLocations: ['work link'] })), countLowerBound: Math.min(total, offset + limit + 1),
+    nextCursor: offset + limit < total ? String(offset + limit) : null };
 }
 
 function annotate({ id, starred, tags }) {
@@ -141,7 +236,61 @@ function resumeInfo({ id, terminal }) {
   };
 }
 
+const bookmarkStorage = storageKey(`preview-message-bookmarks:${fixtures.generatedAt}`);
+function readPreviewBookmarks() {
+  try { return JSON.parse(localStorage.getItem(bookmarkStorage) || '[]'); }
+  catch { return []; }
+}
+function previewBookmarkEntry(sessionId, entryId) {
+  const session = state.sessions.find(item => item.id === sessionId);
+  const entries = fixtures.details[sessionId]?.entries || [];
+  const position = entries.findIndex(item => item.id === entryId);
+  if (!session || position < 0) throw 'The original message could not be located in the current transcript.';
+  return { session, entry: entries[position], position };
+}
+function inspectPreviewBookmark({ sessionId, entryId }) {
+  const { entry } = previewBookmarkEntry(sessionId, entryId);
+  return { bookmark: readPreviewBookmarks().find(item => item.sessionId === sessionId && item.entryId === entryId) || null,
+    fingerprint: `${sessionId}:${entry.id}:${entry.ordinal}` };
+}
+function savePreviewBookmark({ sessionId, entryId, fingerprint, label }) {
+  const { session, entry } = previewBookmarkEntry(sessionId, entryId);
+  const current = inspectPreviewBookmark({ sessionId, entryId });
+  if (current.fingerprint !== fingerprint) throw 'This message changed. Reopen it and try again.';
+  if (current.bookmark) return editPreviewBookmark({ key: current.bookmark.key, label });
+  const bookmark = { key: crypto.randomUUID().replaceAll('-', ''), sessionId, entryId, label: label.trim(),
+    title: session.title, agent: session.agent, host: session.host, kind: entry.kind, role: entry.role,
+    excerpt: (entry.parts?.find(part => ['text', 'tool_result'].includes(part.kind) && part.text)?.text || '').slice(0, 180),
+    createdAt: new Date().toISOString() };
+  localStorage.setItem(bookmarkStorage, JSON.stringify([bookmark, ...readPreviewBookmarks()]));
+  return bookmark;
+}
+function editPreviewBookmark({ key, label }) {
+  const bookmarks = readPreviewBookmarks();
+  const bookmark = bookmarks.find(item => item.key === key);
+  if (!bookmark) throw 'This bookmark has been removed.';
+  if (label != null) bookmark.label = label.trim();
+  localStorage.setItem(bookmarkStorage, JSON.stringify(label == null ? bookmarks.filter(item => item.key !== key) : bookmarks));
+  return label == null ? null : bookmark;
+}
+
 const handlers = {
+  inspect_message_bookmark: inspectPreviewBookmark,
+  save_message_bookmark: savePreviewBookmark,
+  edit_message_bookmark: editPreviewBookmark,
+  list_message_bookmarks: ({ cursor }) => {
+    const bookmarks = readPreviewBookmarks();
+    const offset = cursor ? bookmarks.findIndex(item => item.key === cursor.key) + 1 : 0;
+    const items = bookmarks.slice(offset, offset + 40);
+    const last = items.at(-1);
+    return { items, nextCursor: offset + items.length < bookmarks.length ? { key: last.key, createdAt: last.createdAt } : null };
+  },
+  resolve_message_bookmark: ({ key }) => {
+    const bookmark = readPreviewBookmarks().find(item => item.key === key);
+    if (!bookmark) throw 'This bookmark has been removed.';
+    const { sessionId, entryId } = bookmark;
+    return { sessionId, entryId, position: previewBookmarkEntry(sessionId, entryId).position };
+  },
   recent_local_sessions: recentLocal,
   session_delta: sessionDelta,
   get_optional_features: () => ({ ...state.optionalFeatures }),
@@ -206,7 +355,9 @@ const handlers = {
   start_sync: () => ({ running: false, phase: 'complete', filesDone: 12, filesTotal: 12, errors: [] }),
   stop_sync: () => true,
   search_sessions: search,
-  developer_search: () => Promise.reject({ kind: 'preview', message: 'Developer search uses the desktop SQLite service. Switch to Legacy search in this browser preview.' }),
+  get_session_quick_look: quickLook,
+  get_branch_sessions: branchSessions,
+  developer_search: searchLinkedSessions,
   get_session: ({ id, limit = '500', page = '1' }) => {
     const detail = fixtures.details[id];
     if (!detail) throw 'Session not found';
@@ -229,6 +380,14 @@ const handlers = {
     return { entries: entries.slice(Number(offset), Number(offset) + Number(limit)), total: entries.length };
   },
   update_session_annotations: annotate,
+  get_session_review: readReview,
+  edit_session_review: editReview,
+  open_session_work_link: ({ id, url }) => {
+    const link = normalizeWorkLink(url);
+    if (!link || !readReview({ id }).links.includes(link)) throw 'This work link is no longer attached to the session.';
+    window.open(link, '_blank', 'noopener,noreferrer');
+    return null;
+  },
   get_analytics: () => fixtures.analytics,
   refresh_analytics: () => ({ ok: true }),
   get_pricing_status: () => fixtures.pricingStatus,
@@ -238,6 +397,26 @@ const handlers = {
   set_terminal_preference: ({ terminal, customPath, customArgs }) => { state.terminal = terminal; if (customPath !== undefined) state.customPath = customPath; if (customArgs !== undefined) state.customArgs = customArgs; return { ok: true }; },
   'plugin:dialog|open': () => '/opt/my terminal/bin/terminal',
   get_resume_info: resumeInfo,
+  'plugin:dialog|save': ({ options }) => {
+    if (options.filters?.[0]?.extensions?.includes('html')) return options.defaultPath;
+    throw 'This export format is available in the desktop app.';
+  },
+  begin_export: ({ jobId }) => { transcriptExports.set(jobId, false); },
+  cancel_export: ({ jobId }) => {
+    if (!transcriptExports.has(jobId)) return false;
+    transcriptExports.set(jobId, true);
+    return true;
+  },
+  finish_export: ({ jobId }) => { transcriptExports.delete(jobId); },
+  export_sessions: ({ jobId, id, scope, path, format, includeToolBodies }) => {
+    if (transcriptExports.get(jobId) !== false) throw 'Export stopped.';
+    if (format !== 'html' || scope !== 'session') throw 'Only single-session HTML export is available in this preview.';
+    if (local) throw 'Open Hession desktop to export personal history with redaction.';
+    if (!fixtures.details[id]) throw 'Session not found.';
+    downloadSampleHtml(fixtures.details[id], path, includeToolBodies);
+    transcriptExports.delete(jobId);
+    return { sessions: 1, path };
+  },
   resume_session: () => ({ ok: false, message: 'Resuming is disabled in the browser preview.' }),
   open_in_editor: () => Promise.reject('Opening VS Code is disabled in the browser preview.'),
   app_version: () => ({ name: 'Hession', version: appPackage.version, supported: true, needsAuthorization: false }),

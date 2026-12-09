@@ -3,6 +3,7 @@ import Markdown from './Markdown.jsx';
 import { Bot, Brain, Check, ClipboardList, Copy, Info, Terminal, User } from 'lucide-react';
 import { parseDate } from '../dates.js';
 import ToolActivity from './ToolActivity.jsx';
+import { MessageBookmarkButton } from './MessageBookmarks.jsx';
 
 function DeferredDetails({ summary, children, ...props }) {
   const [open, setOpen] = useState(false);
@@ -31,14 +32,17 @@ function ContextChips({ context }) {
   </DeferredDetails>)}</div>;
 }
 
-function Prompt({ prompt }) {
+function Prompt({ prompt, onBookmark }) {
   const copyText = [prompt.command, prompt.text, ...prompt.pasted].filter(Boolean).join('\n\n');
   return <article className="prompt-card" aria-label="Your message">
     <header className="turn-head">
       <span className="turn-avatar"><User size={13}/></span>
       <strong>You</strong>
       <span className="message-time">{timeOf(prompt.entry)}</span>
-      <CopyButton text={copyText} label="Copy prompt"/>
+      <div className="message-copy-actions">
+        <CopyButton text={copyText} label="Copy prompt"/>
+        <MessageBookmarkButton onClick={onBookmark && (() => onBookmark(prompt.entry))}/>
+      </div>
     </header>
     {prompt.command && <code className="command-chip">{prompt.command}</code>}
     {prompt.text && <div className="markdown-body prompt-text"><Markdown text={prompt.text} preserveLines/></div>}
@@ -68,10 +72,13 @@ function ToolCalls({ calls }) {
   </section>;
 }
 
-function ReplyItem({ item }) {
-  if (item.type === 'text') return <div className="reply-text">
+function ReplyItem({ item, onBookmark }) {
+  if (item.type === 'text') return <div className={onBookmark ? 'reply-text has-message-bookmark' : 'reply-text'}>
     <div className="markdown-body"><Markdown text={item.text} preserveLines/></div>
-    <CopyButton text={item.text} label="Copy reply"/>
+    {onBookmark ? <div className="message-copy-actions">
+      <CopyButton text={item.text} label="Copy reply"/>
+      <MessageBookmarkButton onClick={() => onBookmark(item.entry)}/>
+    </div> : <CopyButton text={item.text} label="Copy reply"/>}
   </div>;
   if (item.type === 'thinking') return <DeferredDetails className="thinking" summary={<><Brain size={13}/>Thinking</>}>
     {() => <div className="markdown-body"><Markdown text={item.text} preserveLines/></div>}
@@ -82,16 +89,16 @@ function ReplyItem({ item }) {
 }
 
 /** The dialogue as turns: your prompt, then the agent's reply and actions. */
-export const Conversation = memo(function Conversation({ turns, agentName, agentColor }) {
+export const Conversation = memo(function Conversation({ turns, agentName, agentColor, onBookmark }) {
   return turns.map(turn => <section className="turn" id={`turn-${turn.id}`} key={turn.id}>
-    {turn.prompt ? <Prompt prompt={turn.prompt}/> : <p className="turn-continued">Continued from earlier in the session</p>}
+    {turn.prompt ? <Prompt prompt={turn.prompt} onBookmark={onBookmark}/> : <p className="turn-continued">Continued from earlier in the session</p>}
     {turn.items.length > 0 && <article className="reply" aria-label={`${agentName} response`}>
       <header className="turn-head reply-head">
         <span className={`turn-avatar agent-avatar ${agentColor}`}><Bot size={13}/></span>
         <strong>{agentName}</strong>
         <span className="speaker-label">Agent</span>
       </header>
-      {turn.items.map(item => <ReplyItem item={item} key={item.key}/>)}
+      {turn.items.map(item => <ReplyItem item={item} key={item.key} onBookmark={onBookmark}/>)}
     </article>}
   </section>);
 });

@@ -3,7 +3,7 @@ import { Check, ChevronDown, LoaderCircle, Search, X } from 'lucide-react';
 import useDropdown from './useDropdown.js';
 
 /** Options use { value, label, badge?, title? }; a multi-select value is an array. */
-export default function OptionFilter({ label, plural, icon: Icon, options, value, onChange, multiple = false, anyLabel, loading, error, onRetry }) {
+export default function OptionFilter({ label, plural, icon: Icon, options, value, onChange, multiple = false, anyLabel, loading, error, onRetry, ariaLabel }) {
   const { open, setOpen, anchorRef } = useDropdown();
   const [search, setSearch] = useState('');
   const id = useId();
@@ -22,7 +22,7 @@ export default function OptionFilter({ label, plural, icon: Icon, options, value
   return <div className="filter-anchor" ref={anchorRef}>
     <button type="button" className={`filter-button ${open ? 'filter-open' : ''} ${selected.length ? 'filter-has-value' : ''}`}
       onClick={() => setOpen(!open)} title={`Filter by ${label.toLowerCase()}${multiple ? ' (multi-select)' : ''}`}
-      aria-expanded={open} aria-controls={open ? id : undefined} aria-busy={loading}>
+      aria-label={ariaLabel} aria-expanded={open} aria-controls={open ? id : undefined} aria-busy={loading}>
       <Icon size={14}/><span className="filter-button-label">{buttonLabel}</span>
       {selected.length > 0 && <b>{selected.length}</b>}
       {loading ? <LoaderCircle className="spin" size={12}/> : <ChevronDown size={12}/>}

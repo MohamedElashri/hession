@@ -683,6 +683,57 @@ fn init_schema_unlocked(conn: &Connection) -> Result<()> {
             conn.execute("UPDATE application_schema SET version=6 WHERE id=1", [])
                 .map_err(|e| sqlite_err("record read revision schema", e))?;
         }
+        if version < 7 {
+            crate::session_review::migrate(conn)
+                .map_err(|e| sqlite_err("add local session review data", e))?;
+            crate::library_revision::install(conn)
+                .map_err(|e| sqlite_err("track session review revisions", e))?;
+            conn.execute("UPDATE application_schema SET version=7 WHERE id=1", [])
+                .map_err(|e| sqlite_err("record session review schema", e))?;
+        }
+        if version < 8 {
+            crate::message_bookmarks::migrate(conn)
+                .map_err(|e| sqlite_err("save message bookmarks", e))?;
+            crate::library_revision::install(conn)
+                .map_err(|e| sqlite_err("track message bookmark revisions", e))?;
+            conn.execute("UPDATE application_schema SET version=8 WHERE id=1", [])
+                .map_err(|e| sqlite_err("record message bookmarks schema", e))?;
+        }
+        if version < 9 {
+            let mut orphaned = conn.prepare(
+                "SELECT id,source_uri,cwd FROM session WHERE source_uri LIKE 'hession-sync://%'",
+            ).map_err(|error| sqlite_err("inspect synced workspaces", error))?;
+            let mut rows = orphaned
+                .query([])
+                .map_err(|error| sqlite_err("list synced sessions", error))?;
+            while let Some(row) = rows
+                .next()
+                .map_err(|error| sqlite_err("read synced session", error))?
+            {
+                let (id, uri, cwd): (i64, String, Option<String>) = (
+                    row.get(0)
+                        .map_err(|error| sqlite_err("read synced session id", error))?,
+                    row.get(1)
+                        .map_err(|error| sqlite_err("read synced session source", error))?,
+                    row.get(2)
+                        .map_err(|error| sqlite_err("read synced session path", error))?,
+                );
+                let workspace = restore_synced_workspace(conn, &uri, cwd.as_deref())?;
+                conn.execute(
+                    "UPDATE session SET workspace_id=?1 WHERE id=?2",
+                    params![workspace, id],
+                )
+                .map_err(|error| sqlite_err("isolate synced session workspace", error))?;
+            }
+            conn.execute("UPDATE application_schema SET version=9 WHERE id=1", [])
+                .map_err(|error| sqlite_err("record synced workspace schema", error))?;
+        }
+        if version < 10 {
+            crate::message_bookmarks::migrate_lookup(conn)
+                .map_err(|error| sqlite_err("index message bookmark lookups", error))?;
+            conn.execute("UPDATE application_schema SET version=10 WHERE id=1", [])
+                .map_err(|error| sqlite_err("record bookmark lookup schema", error))?;
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -696,7 +747,7 @@ fn init_schema_unlocked(conn: &Connection) -> Result<()> {
 }
 
 /// Application schema version; deliberately independent of backup user_version.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 10;
 
 pub fn schema_version(conn: &Connection) -> Result<i64> {
     let present: bool = conn.query_row(
@@ -801,15 +852,71 @@ pub fn get_or_create_workspace(conn: &Connection, cwd: &str) -> Result<Option<i6
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(cwd);
+    if cwd.starts_with(SYNC_WORKSPACE_PREFIX) {
+        return Ok(None);
+    }
+    upsert_workspace(conn, cwd, display)
+}
+
+const SYNC_WORKSPACE_PREFIX: &str = "hession-sync-workspace://";
+
+pub fn get_or_create_synced_workspace(
+    conn: &Connection,
+    vault: &str,
+    writer: &str,
+    cwd: &str,
+) -> Result<Option<i64>> {
+    synced_workspace(conn, "writer", &[vault, writer, cwd], cwd)
+}
+
+/// Older snapshots and backups have no locally authenticated writer.
+pub fn restore_synced_workspace(
+    conn: &Connection,
+    source_uri: &str,
+    cwd: Option<&str>,
+) -> Result<Option<i64>> {
+    let portable = source_uri
+        .strip_prefix("hession-sync://")
+        .and_then(|value| value.split_once('/'))
+        .map_or(source_uri, |(id, _)| id);
+    let Some(cwd) = cwd else {
+        return Ok(None);
+    };
+    synced_workspace(conn, "legacy", &[portable, cwd], cwd)
+}
+
+fn synced_workspace(
+    conn: &Connection,
+    scope: &str,
+    identity: &[&str],
+    cwd: &str,
+) -> Result<Option<i64>> {
+    use sha2::{Digest, Sha256};
+    if cwd.is_empty() {
+        return Ok(None);
+    }
+    let mut digest = Sha256::new();
+    for field in identity {
+        digest.update((field.len() as u64).to_le_bytes());
+        digest.update(field.as_bytes());
+    }
+    upsert_workspace(
+        conn,
+        &format!("{SYNC_WORKSPACE_PREFIX}{scope}/{:x}", digest.finalize()),
+        cwd,
+    )
+}
+
+fn upsert_workspace(conn: &Connection, key: &str, display: &str) -> Result<Option<i64>> {
     conn.execute(
         "INSERT INTO workspace(path, display_name) VALUES (?1, ?2)
          ON CONFLICT(path) DO NOTHING",
-        params![cwd, display],
+        params![key, display],
     )
     .map_err(|e| sqlite_err("upsert workspace", e))?;
     conn.query_row(
         "SELECT id FROM workspace WHERE path=?1",
-        params![cwd],
+        params![key],
         |row| row.get::<_, i64>(0),
     )
     .map_err(|e| sqlite_err("read workspace id", e))

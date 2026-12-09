@@ -309,14 +309,48 @@ fn path_of(state: &State<'_, AppState>) -> Result<PathBuf, String> {
 fn settings(path: &Path) -> Result<Value, String> {
     let config = load(path)?;
     let conn = db::open_db(path).map_err(|e| e.to_string())?;
-    let mut statement = sql(conn.prepare("SELECT COALESCE(w.path,s.cwd,''),COUNT(*) FROM session s LEFT JOIN workspace w ON w.id=s.workspace_id WHERE s.source_uri NOT LIKE 'hession-sync://%' GROUP BY 1 ORDER BY 1"))?;
-    let workspaces: Vec<Value> = sql(sql(statement.query_map([], |r| {
-        Ok(json!({"path":r.get::<_,String>(0)?,"count":r.get::<_,i64>(1)?}))
+    let mut statement = sql(conn.prepare(
+        "SELECT COALESCE(w.path,s.cwd,''),COUNT(*),
+             CASE WHEN w.path GLOB 'hession-sync-workspace://*'
+                  THEN min(s.cwd) ELSE NULL END
+         FROM session s LEFT JOIN workspace w ON w.id=s.workspace_id
+         WHERE s.source_uri NOT LIKE 'hession-sync://%' OR w.path GLOB 'hession-sync-workspace://writer/*'
+         GROUP BY 1 ORDER BY coalesce(min(s.cwd),w.path),w.path"
+    ))?;
+    let workspaces: Vec<Value> = sql(sql(statement.query_map([], |row| {
+        let path: String = row.get(0)?;
+        let recorded: Option<String> = row.get(2)?;
+        let label = recorded.map(|recorded| {
+            format!(
+                "{recorded} (synced copy {})",
+                path.rsplit('/')
+                    .next()
+                    .unwrap_or(&path)
+                    .chars()
+                    .take(8)
+                    .collect::<String>()
+            )
+        });
+        Ok(json!({"path":path,"count":row.get::<_,i64>(1)?,"label":label}))
     }))?
     .collect())?;
+    let has_quarantine: bool = sql(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='replication_quarantine')",
+        [],
+        |row| row.get(0),
+    ))?;
+    let rejected: i64 = if has_quarantine {
+        sql(conn.query_row(
+            "SELECT COUNT(*) FROM replication_quarantine WHERE vault_id=?",
+            [&config.vault_id],
+            |row| row.get(0),
+        ))?
+    } else {
+        0
+    };
     let status = progress().lock().unwrap_or_else(|e| e.into_inner()).clone();
     Ok(
-        json!({"enabled":config.enabled,"configured":configured(&config),"setupPending":!configured(&config) && !config.credential_ref.is_empty(),"relayUrl":config.relay_url,"deviceId":config.device_id,"deviceName":config.device_name,"workspaces":workspaces,"scope":config.scope,"keyFingerprint":config.key_fingerprint,"lastSync":config.last_sync,"status":status}),
+        json!({"enabled":config.enabled,"configured":configured(&config),"setupPending":!configured(&config) && !config.credential_ref.is_empty(),"relayUrl":config.relay_url,"deviceId":config.device_id,"deviceName":config.device_name,"workspaces":workspaces,"scope":config.scope,"keyFingerprint":config.key_fingerprint,"lastSync":config.last_sync,"rejectedRecords":rejected,"status":status}),
     )
 }
 
@@ -593,7 +627,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS replication_outbox(record_id TEXT PRIMARY KEY,vault_id TEXT NOT NULL,revision_id TEXT NOT NULL,record_json TEXT NOT NULL,workspace TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS replication_checkpoint(vault_id TEXT PRIMARY KEY,cursor INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS replication_publication(vault_id TEXT NOT NULL,local_session_id INTEGER NOT NULL,digest TEXT NOT NULL,revision_id TEXT NOT NULL,capture_token TEXT,PRIMARY KEY(vault_id,local_session_id));
-        CREATE TABLE IF NOT EXISTS replication_chunk(vault_id TEXT NOT NULL,snapshot_id TEXT NOT NULL,part INTEGER NOT NULL,total INTEGER NOT NULL,data BLOB NOT NULL,writer_id TEXT NOT NULL,PRIMARY KEY(vault_id,snapshot_id,part));"))?;
+        CREATE TABLE IF NOT EXISTS replication_quarantine(vault_id TEXT NOT NULL,sequence INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(vault_id,sequence));
+        CREATE TABLE IF NOT EXISTS replication_chunk(vault_id TEXT NOT NULL,snapshot_id TEXT NOT NULL,part INTEGER NOT NULL,total INTEGER NOT NULL,data BLOB NOT NULL,writer_id TEXT NOT NULL,received_at INTEGER NOT NULL DEFAULT (unixepoch()),PRIMARY KEY(vault_id,snapshot_id,writer_id,part));"))?;
     let has_workspace:bool=sql(conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replication_outbox') WHERE name='workspace')",[],|r|r.get(0)))?;
     if !has_workspace {
         sql(conn.execute_batch(
@@ -604,6 +639,22 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     if !has_token {
         sql(conn
             .execute_batch("ALTER TABLE replication_publication ADD COLUMN capture_token TEXT;"))?;
+    }
+    let has_ack: bool = sql(conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replication_outbox') WHERE name='acknowledged')", [], |row| row.get(0)))?;
+    if !has_ack {
+        sql(conn.execute_batch(
+            "ALTER TABLE replication_outbox ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0",
+        ))?;
+    }
+    let has_received_at: bool = sql(conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('replication_chunk') WHERE name='received_at')", [], |row| row.get(0)))?;
+    if !has_received_at {
+        let migration = sql(conn.unchecked_transaction())?;
+        sql(migration.execute_batch("ALTER TABLE replication_chunk RENAME TO replication_chunk_previous;
+            CREATE TABLE replication_chunk(vault_id TEXT NOT NULL,snapshot_id TEXT NOT NULL,part INTEGER NOT NULL,total INTEGER NOT NULL,data BLOB NOT NULL,writer_id TEXT NOT NULL,received_at INTEGER NOT NULL DEFAULT (unixepoch()),PRIMARY KEY(vault_id,snapshot_id,writer_id,part));
+            INSERT INTO replication_chunk(vault_id,snapshot_id,part,total,data,writer_id)
+              SELECT vault_id,snapshot_id,part,total,data,writer_id FROM replication_chunk_previous;
+            DROP TABLE replication_chunk_previous;"))?;
+        sql(migration.commit())?;
     }
     Ok(())
 }
@@ -684,6 +735,7 @@ fn reset_checkpoint(path: &Path) -> Result<Value, String> {
     let tx = sql(conn.unchecked_transaction())?;
     for table in [
         "replication_checkpoint",
+        "replication_quarantine",
         "replication_chunk",
         "replication_publication",
     ] {
@@ -692,6 +744,10 @@ fn reset_checkpoint(path: &Path) -> Result<Value, String> {
             [&config.vault_id],
         ))?;
     }
+    sql(tx.execute(
+        "UPDATE replication_outbox SET acknowledged=0 WHERE vault_id=?",
+        [&config.vault_id],
+    ))?;
     sql(tx.commit())?;
     settings(path)
 }
@@ -735,6 +791,19 @@ fn preview_scope(path: &Path, workspaces: Vec<String>) -> Result<Value, String> 
     Ok(json!({"sessions":ids.len(),"entries":entries,"estimatedBytes":bytes}))
 }
 
+fn redact_for_sync(value: String) -> String {
+    let header = hession_core::redaction::authorization_pattern();
+    if header.is_match(&value) {
+        hession_sync::redact_owned(
+            header
+                .replace_all(&value, "${1}[REDACTED_SECRET]")
+                .into_owned(),
+        )
+    } else {
+        hession_sync::redact_owned(value)
+    }
+}
+
 fn content(conn: &Connection, id: i64) -> Result<SessionContent, String> {
     let text_bytes:i64=sql(conn.query_row("SELECT COALESCE(SUM(length(CAST(cp.text AS BLOB))),0) FROM content_part cp JOIN entry e ON e.id=cp.entry_id WHERE e.session_id=? AND cp.kind='text' AND e.role IN ('user','assistant')",[id],|r|r.get(0)))?;
     if text_bytes as u64 > hession_sync::MAX_SNAPSHOT_BYTES as u64 {
@@ -747,20 +816,20 @@ fn content(conn: &Connection, id: i64) -> Result<SessionContent, String> {
     })))?;
     let context:Option<RecordedContext>=sql(conn.query_row("SELECT c.branch,c.commit_sha,m.provider,m.model_key FROM session_context c LEFT JOIN model m ON m.id=c.model_id WHERE c.session_id=? ORDER BY c.id DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional())?;
     if let Some((branch, commit, provider, model)) = context {
-        value.branch = branch.map(hession_sync::redact_owned);
-        value.commit_sha = commit.map(hession_sync::redact_owned);
-        value.model_provider = provider.map(hession_sync::redact_owned);
-        value.model_key = model.map(hession_sync::redact_owned);
+        value.branch = branch.map(redact_for_sync);
+        value.commit_sha = commit.map(redact_for_sync);
+        value.model_provider = provider.map(redact_for_sync);
+        value.model_key = model.map(redact_for_sync);
     }
-    value.title = hession_sync::redact_owned(value.title);
-    value.cwd = hession_sync::redact_owned(value.cwd);
+    value.title = redact_for_sync(hession_core::prompt_projection::user_text(&value.title));
+    value.cwd = redact_for_sync(value.cwd);
     let mut statement = sql(conn.prepare(
         "SELECT label FROM session_tag WHERE session_id=? ORDER BY label COLLATE NOCASE",
     ))?;
     value.tags = sql(sql(statement.query_map([id], |r| r.get::<_, String>(0)))?
         .collect::<rusqlite::Result<Vec<_>>>())?
     .into_iter()
-    .map(hession_sync::redact_owned)
+    .map(redact_for_sync)
     .collect();
     let mut statement = sql(conn.prepare(
         "SELECT id,ordinal,kind,role,occurred_at FROM entry WHERE session_id=? ORDER BY ordinal",
@@ -790,7 +859,11 @@ fn content(conn: &Connection, id: i64) -> Result<SessionContent, String> {
                 text.push('\n');
                 text.push_str(&sql(part.get::<_, String>(0))?);
             }
-            text
+            if role.as_deref() == Some("user") {
+                hession_core::prompt_projection::user_text(&text)
+            } else {
+                text
+            }
         } else {
             String::new()
         };
@@ -813,7 +886,7 @@ fn content(conn: &Connection, id: i64) -> Result<SessionContent, String> {
             kind,
             role,
             occurred_at: sql(row.get(4))?,
-            text: hession_sync::redact_owned(text),
+            text: redact_for_sync(text),
             tools,
         });
         if value.events.len() > 200_000 {
@@ -1155,25 +1228,61 @@ fn validate_snapshot(value: &Snapshot) -> Result<(), String> {
     {
         return Err("Invalid portable session snapshot".into());
     }
-    if value.content.events.iter().any(|e| {
-        e.ordinal < 0
-            || matches!(e.role.as_deref(), Some("system" | "developer"))
-            || e.tools.len() > 1000
-            || (!e.text.is_empty() && !matches!(e.role.as_deref(), Some("user" | "assistant")))
-            || e.tools.iter().any(|t| {
-                t.name.len() > 512
-                    || t.command.is_some()
-                    || t.arguments.is_some()
-                    || t.result.is_some()
-            })
-    }) {
+    if value
+        .content
+        .events
+        .windows(2)
+        .any(|events| events[0].ordinal >= events[1].ordinal)
+        || value.content.events.iter().any(|e| {
+            e.ordinal < 0
+                || matches!(e.role.as_deref(), Some("system" | "developer"))
+                || e.tools.len() > 1000
+                || (!e.text.is_empty() && !matches!(e.role.as_deref(), Some("user" | "assistant")))
+                || e.tools.iter().any(|t| {
+                    t.name.len() > 512
+                        || t.command.is_some()
+                        || t.arguments.is_some()
+                        || t.result.is_some()
+                })
+        })
+    {
         return Err("Unsupported event in portable session snapshot".into());
     }
     Ok(())
 }
 
+#[derive(Debug)]
+enum RecordError {
+    Rejected(String),
+    RejectedAssembly { snapshot_id: String, reason: String },
+    Failed(String),
+}
+impl From<String> for RecordError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+impl From<&str> for RecordError {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+#[cfg(test)]
 fn apply_snapshot(conn: &Connection, value: &Snapshot, vault_id: &str) -> Result<(), String> {
-    validate_snapshot(value)?;
+    apply_snapshot_from(conn, value, vault_id, "fixture-writer").map_err(|error| match error {
+        RecordError::Rejected(message) | RecordError::Failed(message) => message,
+        RecordError::RejectedAssembly { reason, .. } => reason,
+    })
+}
+
+fn apply_snapshot_from(
+    conn: &Connection,
+    value: &Snapshot,
+    vault_id: &str,
+    writer: &str,
+) -> Result<(), RecordError> {
+    validate_snapshot(value).map_err(RecordError::Rejected)?;
     if let Some(parent) = &value.parent_revision {
         let parent_session: Option<String> = sql(conn
             .query_row(
@@ -1183,11 +1292,15 @@ fn apply_snapshot(conn: &Connection, value: &Snapshot, vault_id: &str) -> Result
             )
             .optional())?;
         if parent_session.is_some_and(|id| id != value.session_id) {
-            return Err("A session revision cannot use another session's parent".into());
+            return Err(RecordError::Rejected(
+                "A session revision cannot use another session's parent".into(),
+            ));
         }
         let cycle:bool=sql(conn.query_row("WITH RECURSIVE parents(id) AS (SELECT ?1 UNION SELECT r.parent_revision FROM replication_revision r JOIN parents p ON r.revision_id=p.id WHERE r.parent_revision IS NOT NULL) SELECT EXISTS(SELECT 1 FROM parents WHERE id=?2)",params![parent,value.revision_id],|r|r.get(0)))?;
         if cycle {
-            return Err("Cyclic session revision ancestry is invalid".into());
+            return Err(RecordError::Rejected(
+                "Cyclic session revision ancestry is invalid".into(),
+            ));
         }
     }
     let digest = content_digest(&value.content)?;
@@ -1195,7 +1308,9 @@ fn apply_snapshot(conn: &Connection, value: &Snapshot, vault_id: &str) -> Result
     if remembered.is_some_and(|(portable, parent, old_digest)| {
         portable != value.session_id || parent != value.parent_revision || old_digest != digest
     }) {
-        return Err("Conflicting data for an existing session revision".into());
+        return Err(RecordError::Rejected(
+            "Conflicting data for an existing session revision".into(),
+        ));
     }
     // Retained ancestry is only considered materialized while its associated
     // session still has the same portable identity. A deleted/reused row ID
@@ -1212,10 +1327,69 @@ fn apply_snapshot(conn: &Connection, value: &Snapshot, vault_id: &str) -> Result
         |r| r.get(0),
     ))?;
     if known {
+        let legacy: Option<i64> = sql(conn
+            .query_row(
+                "SELECT s.id FROM session s JOIN workspace w ON w.id=s.workspace_id
+             JOIN replication_identity i ON i.local_session_id=s.id AND i.head_revision=?1
+             WHERE i.portable_id=?2 AND s.source_uri GLOB 'hession-sync://*'
+               AND w.path GLOB 'hession-sync-workspace://legacy/*'",
+                params![value.revision_id, value.session_id],
+                |row| row.get(0),
+            )
+            .optional())?;
+        if let Some(id) = legacy {
+            let workspace =
+                db::get_or_create_synced_workspace(conn, vault_id, writer, &value.content.cwd)
+                    .map_err(|error| error.to_string())?;
+            sql(conn.execute(
+                "UPDATE session SET workspace_id=?1 WHERE id=?2",
+                params![workspace, id],
+            ))?;
+        }
         return Ok(());
     }
     let equal: Option<i64> = sql(conn.query_row("SELECT i.local_session_id FROM replication_identity i JOIN session s ON s.id=i.local_session_id WHERE i.portable_id=? AND i.digest=? LIMIT 1",params![value.session_id,digest],|r|r.get(0)).optional())?;
     let mut local_id = equal;
+    if local_id.is_none() {
+        // Backups preserve display URIs but deliberately omit replication state.
+        let uri = format!("hession-sync://{}/{}", value.session_id, value.revision_id);
+        let existing: Option<i64> = sql(conn
+            .query_row("SELECT id FROM session WHERE source_uri=?", [&uri], |row| {
+                row.get(0)
+            })
+            .optional())?;
+        if let Some(id) = existing {
+            let tracked: bool = sql(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM replication_identity WHERE local_session_id=?)",
+                [id],
+                |row| row.get(0),
+            ))?;
+            if !tracked && content_digest(&content(conn, id)?)? == digest {
+                let workspace =
+                    db::get_or_create_synced_workspace(conn, vault_id, writer, &value.content.cwd)
+                        .map_err(|error| error.to_string())?;
+                sql(conn.execute(
+                    "UPDATE session SET workspace_id=?1 WHERE id=?2",
+                    params![workspace, id],
+                ))?;
+                local_id = Some(id);
+            } else if !tracked {
+                let restored = format!(
+                    "hession-sync://{}/restored-{}",
+                    value.session_id,
+                    uuid::Uuid::new_v4()
+                );
+                sql(conn.execute(
+                    "UPDATE session SET source_uri=?1 WHERE id=?2",
+                    params![restored, id],
+                ))?;
+            } else {
+                return Err(RecordError::Rejected(
+                    "Conflicting local copy of a known synced revision".into(),
+                ));
+            }
+        }
+    }
     if local_id.is_none() {
         // Only advance a remote copy whose exact head is this revision's parent.
         // Native-source rows and competing heads are never overwritten.
@@ -1253,7 +1427,8 @@ fn apply_snapshot(conn: &Connection, value: &Snapshot, vault_id: &str) -> Result
         )
         .map_err(|e| e.to_string())?;
         let workspace =
-            db::get_or_create_workspace(conn, &value.content.cwd).map_err(|e| e.to_string())?;
+            db::get_or_create_synced_workspace(conn, vault_id, writer, &value.content.cwd)
+                .map_err(|e| e.to_string())?;
         let id = if let Some(id) = ancestor {
             sql(conn.execute("DELETE FROM tool_invocation WHERE session_id=?", [id]))?;
             sql(conn.execute("DELETE FROM file_activity WHERE session_id=?", [id]))?;
@@ -1346,63 +1521,112 @@ fn apply_chunk(
     config: &Config,
     key: &LibraryKey,
     record: &FeedRecord,
-) -> Result<(), String> {
+) -> Result<(), RecordError> {
+    if record.key_epoch != hession_sync::PROTOCOL_VERSION {
+        return Err(RecordError::Rejected("Unsupported sync key epoch".into()));
+    }
     let portable = RelayRecord {
         id: record.id.clone(),
         device_id: record.device_id.clone(),
         key_epoch: record.key_epoch,
         payload: record.payload.clone(),
     };
-    let plaintext = Zeroizing::new(hession_sync::decrypt(key, &config.vault_id, &portable)?);
-    let chunk: SnapshotChunk =
-        serde_json::from_slice(&plaintext).map_err(|_| "Invalid encrypted session chunk")?;
-    let bytes = chunk.bytes()?;
-    let existing: Option<(u32,String)> = sql(conn.query_row("SELECT total,writer_id FROM replication_chunk WHERE vault_id=? AND snapshot_id=? LIMIT 1",params![config.vault_id,chunk.snapshot_id],|r|Ok((r.get(0)?,r.get(1)?))).optional())?;
-    if existing.is_some_and(|(total, _)| total != chunk.total) {
-        return Err("Inconsistent session chunk metadata".into());
+    let plaintext = Zeroizing::new(
+        hession_sync::decrypt(key, &config.vault_id, &portable).map_err(RecordError::Rejected)?,
+    );
+    let chunk: SnapshotChunk = serde_json::from_slice(&plaintext)
+        .map_err(|_| RecordError::Rejected("Invalid encrypted session chunk".into()))?;
+    let bytes = chunk.bytes().map_err(RecordError::Rejected)?;
+    let snapshot = &chunk.snapshot_id;
+    let writer = &record.device_id;
+    let existing: Option<u32> = sql(conn.query_row(
+        "SELECT total FROM replication_chunk WHERE vault_id=?1 AND snapshot_id=?2 AND writer_id=?3 LIMIT 1",
+        params![config.vault_id,snapshot,writer], |row| row.get(0),
+    ).optional())?;
+    if existing.is_some_and(|total| total != chunk.total) {
+        return Err(RecordError::Rejected(
+            "Inconsistent session chunk metadata".into(),
+        ));
     }
-    let duplicate: Option<Vec<u8>> = sql(conn
-        .query_row(
-            "SELECT data FROM replication_chunk WHERE vault_id=? AND snapshot_id=? AND part=?",
-            params![config.vault_id, chunk.snapshot_id, chunk.index],
-            |r| r.get(0),
-        )
-        .optional())?;
-    if duplicate.is_some_and(|old| old != bytes) {
-        return Err("Conflicting data for an existing session chunk".into());
+    let duplicate: Option<Vec<u8>> = sql(conn.query_row(
+        "SELECT data FROM replication_chunk WHERE vault_id=?1 AND snapshot_id=?2 AND writer_id=?3 AND part=?4",
+        params![config.vault_id,snapshot,writer,chunk.index], |row| row.get(0),
+    ).optional())?;
+    if let Some(old) = &duplicate {
+        if old != &bytes {
+            return Err(RecordError::Rejected(
+                "Conflicting data for an existing session chunk".into(),
+            ));
+        }
+    } else {
+        let (used, count): (i64, i64) = sql(conn.query_row(
+            "SELECT coalesce(sum(octet_length(data)),0),count(*) FROM replication_chunk",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ))?;
+        if used.saturating_add(bytes.len() as i64) > 512 * 1024 * 1024 || count >= 4096 {
+            return Err(RecordError::RejectedAssembly {
+                snapshot_id: snapshot.clone(),
+                reason: "Incomplete sync snapshots reached the local storage limit".into(),
+            });
+        }
+        sql(conn.execute(
+            "INSERT INTO replication_chunk(vault_id,snapshot_id,part,total,data,writer_id) VALUES(?,?,?,?,?,?)",
+            params![config.vault_id,snapshot,chunk.index,chunk.total,bytes,writer],
+        ))?;
     }
-    sql(conn.execute("INSERT OR IGNORE INTO replication_chunk(vault_id,snapshot_id,part,total,data,writer_id) VALUES(?,?,?,?,?,?)",params![config.vault_id,chunk.snapshot_id,chunk.index,chunk.total,bytes,record.device_id]))?;
     let count: u32 = sql(conn.query_row(
-        "SELECT COUNT(*) FROM replication_chunk WHERE vault_id=? AND snapshot_id=?",
-        params![config.vault_id, chunk.snapshot_id],
-        |r| r.get(0),
+        "SELECT COUNT(*) FROM replication_chunk WHERE vault_id=?1 AND snapshot_id=?2 AND writer_id=?3",
+        params![config.vault_id,snapshot,writer], |row| row.get(0),
     ))?;
     if count == chunk.total {
+        let reject = |reason: &str| RecordError::RejectedAssembly {
+            snapshot_id: snapshot.clone(),
+            reason: reason.into(),
+        };
         let mut statement = sql(conn.prepare(
-            "SELECT data FROM replication_chunk WHERE vault_id=? AND snapshot_id=? ORDER BY part",
+            "SELECT data FROM replication_chunk WHERE vault_id=?1 AND snapshot_id=?2 AND writer_id=?3 ORDER BY part",
         ))?;
-        let mut rows = sql(statement.query(params![config.vault_id, chunk.snapshot_id]))?;
+        let mut rows = sql(statement.query(params![config.vault_id, snapshot, writer]))?;
         let mut assembled = Zeroizing::new(Vec::new());
         while let Some(row) = sql(rows.next())? {
             let part = Zeroizing::new(sql(row.get::<_, Vec<u8>>(0))?);
             if part.len() > hession_sync::MAX_SNAPSHOT_BYTES.saturating_sub(assembled.len()) {
-                return Err("Session exceeds snapshot size limit".into());
+                return Err(reject("Session exceeds snapshot size limit"));
             }
             assembled.extend_from_slice(&part);
         }
+        let value: Snapshot =
+            serde_json::from_slice(&assembled).map_err(|_| reject("Invalid session snapshot"))?;
+        if &value.revision_id != snapshot {
+            return Err(reject("Session revision does not match its chunk identity"));
+        }
+        apply_snapshot_from(conn, &value, &config.vault_id, writer).map_err(
+            |error| match error {
+                RecordError::Rejected(reason) => reject(&reason),
+                other => other,
+            },
+        )?;
         drop(rows);
         drop(statement);
-        let snapshot: Snapshot =
-            serde_json::from_slice(&assembled).map_err(|_| "Invalid session snapshot")?;
-        if snapshot.revision_id != chunk.snapshot_id {
-            return Err("Session revision does not match its chunk identity".into());
-        }
-        apply_snapshot(conn, &snapshot, &config.vault_id)?;
         sql(conn.execute(
-            "DELETE FROM replication_chunk WHERE vault_id=? AND snapshot_id=?",
-            params![config.vault_id, chunk.snapshot_id],
+            "DELETE FROM replication_chunk WHERE vault_id=?1 AND snapshot_id=?2",
+            params![config.vault_id, snapshot],
         ))?;
     }
+    Ok(())
+}
+
+fn remove_assembly(
+    conn: &Connection,
+    vault: &str,
+    snapshot: &str,
+    writer: &str,
+) -> Result<(), String> {
+    sql(conn.execute(
+        "DELETE FROM replication_chunk WHERE vault_id=?1 AND snapshot_id=?2 AND writer_id=?3",
+        params![vault, snapshot, writer],
+    ))?;
     Ok(())
 }
 
@@ -1441,15 +1665,49 @@ fn pull(
         }
         let _guard = db::background_write(&conn).map_err(|e| e.to_string())?;
         hession_core::indexing::check_epoch(&conn, expected_epoch)?;
-        let tx = sql(conn.unchecked_transaction())?;
+        let mut tx = sql(conn.unchecked_transaction())?;
+        // Expire an assembly as a unit so partially old snapshots cannot survive indefinitely.
+        sql(tx.execute("DELETE FROM replication_chunk WHERE (vault_id,snapshot_id,writer_id) IN (SELECT vault_id,snapshot_id,writer_id FROM replication_chunk WHERE received_at<unixepoch()-604800)", []))?;
         let mut previous = cursor;
+        let mut accepted = 0;
         for record in &feed.records {
             check_cancel(path)?;
             hession_core::indexing::check_epoch(&conn, expected_epoch)?;
             if record.sequence != previous.saturating_add(1) || record.sequence > feed.cursor {
                 return Err("Relay returned out-of-order records".into());
             }
-            apply_chunk(&tx, config, key, record)?;
+            let mut savepoint = sql(tx.savepoint())?;
+            match apply_chunk(&savepoint, config, key, record) {
+                Ok(()) => {
+                    sql(savepoint.commit())?;
+                    accepted += 1;
+                }
+                Err(error @ (RecordError::Rejected(_) | RecordError::RejectedAssembly { .. })) => {
+                    sql(savepoint.rollback())?;
+                    sql(savepoint.commit())?;
+                    let reason = match error {
+                        RecordError::Rejected(reason) => reason,
+                        RecordError::RejectedAssembly {
+                            snapshot_id,
+                            reason,
+                        } => {
+                            remove_assembly(
+                                &tx,
+                                &config.vault_id,
+                                &snapshot_id,
+                                &record.device_id,
+                            )?;
+                            reason
+                        }
+                        RecordError::Failed(_) => unreachable!(),
+                    };
+                    sql(tx.execute(
+                        "INSERT OR REPLACE INTO replication_quarantine VALUES(?,?,?)",
+                        params![config.vault_id, record.sequence, reason],
+                    ))?;
+                }
+                Err(RecordError::Failed(error)) => return Err(error),
+            }
             previous = record.sequence;
         }
         if feed.cursor != previous {
@@ -1460,7 +1718,7 @@ fn pull(
         progress()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .downloaded += feed.records.len() as u64;
+            .downloaded += accepted;
         if !feed.has_more {
             break;
         }
@@ -1507,6 +1765,72 @@ fn prune_outbox(conn: &Connection, config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// Rewrap a complete queued revision before uploading any chunk as a new writer.
+fn restart_queued_revision(
+    conn: &Connection,
+    config: &Config,
+    key: &LibraryKey,
+    revision: &str,
+    record: &RelayRecord,
+) -> Result<bool, String> {
+    let plaintext = Zeroizing::new(hession_sync::decrypt(key, &config.vault_id, record)?);
+    let sample: SnapshotChunk =
+        serde_json::from_slice(&plaintext).map_err(|_| "Invalid queued session chunk")?;
+    sample.bytes()?;
+    let count: u32 = sql(conn.query_row(
+        "SELECT count(*) FROM replication_outbox WHERE vault_id=?1 AND revision_id=?2",
+        params![config.vault_id, revision],
+        |row| row.get(0),
+    ))?;
+    if count != sample.total {
+        // Older versions deleted acknowledged chunks immediately. Their
+        // latest saved source must be captured again as a complete revision.
+        sql(conn.execute(
+            "DELETE FROM replication_outbox WHERE vault_id=?1 AND revision_id=?2",
+            params![config.vault_id, revision],
+        ))?;
+        sql(conn.execute(
+            "DELETE FROM replication_publication WHERE vault_id=?1 AND revision_id=?2",
+            params![config.vault_id, revision],
+        ))?;
+        return Ok(false);
+    }
+    let mut previous = 0;
+    let mut indices = HashSet::new();
+    loop {
+        let row: Option<(i64,String)> = sql(conn.query_row(
+            "SELECT rowid,record_json FROM replication_outbox WHERE vault_id=?1 AND revision_id=?2 AND rowid>?3 ORDER BY rowid LIMIT 1",
+            params![config.vault_id,revision,previous], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional())?;
+        let Some((id, encoded)) = row else { break };
+        previous = id;
+        let old: RelayRecord =
+            serde_json::from_str(&encoded).map_err(|_| "Invalid queued encrypted record")?;
+        let plaintext = Zeroizing::new(hession_sync::decrypt(key, &config.vault_id, &old)?);
+        let chunk: SnapshotChunk =
+            serde_json::from_slice(&plaintext).map_err(|_| "Invalid queued session chunk")?;
+        chunk.bytes()?;
+        if chunk.snapshot_id != revision
+            || chunk.total != sample.total
+            || !indices.insert(chunk.index)
+        {
+            return Err("Queued snapshot chunks have inconsistent identities".into());
+        }
+        let replacement = hession_sync::encrypt(
+            key,
+            &config.vault_id,
+            &uuid::Uuid::new_v4().to_string(),
+            &config.device_id,
+            &plaintext,
+        )?;
+        let encoded =
+            serde_json::to_string(&replacement).map_err(|_| "Could not rewrap queued record")?;
+        sql(conn.execute("UPDATE replication_outbox SET record_id=?1,record_json=?2,acknowledged=0 WHERE rowid=?3",
+            params![replacement.id,encoded,id]))?;
+    }
+    Ok(true)
+}
+
 fn push(
     path: &Path,
     config: &Config,
@@ -1528,30 +1852,28 @@ fn push(
         check_cancel(path)?;
         hession_core::indexing::check_epoch(&conn, expected_epoch)?;
         // One bounded record per request keeps memory and HTTP bodies predictable.
-        let row:Option<(String,String)>=sql(conn.query_row("SELECT record_id,record_json FROM replication_outbox WHERE vault_id=? ORDER BY rowid LIMIT 1",[&config.vault_id],|r|Ok((r.get(0)?,r.get(1)?))).optional())?;
-        let Some((id, encoded)) = row else {
+        let row: Option<(String, String)> = sql(conn.query_row(
+            "SELECT revision_id,record_json FROM replication_outbox WHERE vault_id=? AND acknowledged=0 ORDER BY rowid LIMIT 1",
+            [&config.vault_id], |r| Ok((r.get(0)?,r.get(1)?)),
+        ).optional())?;
+        let Some((revision, encoded)) = row else {
             break;
         };
-        let mut record: RelayRecord =
+        let record: RelayRecord =
             serde_json::from_str(&encoded).map_err(|_| "Queued encrypted record is invalid")?;
         if record.device_id != config.device_id {
-            // A re-paired device can preserve its old pending snapshots after
-            // authenticating them with the same library key. Replace only the
-            // envelope writer and random relay ID, never the snapshot itself.
-            let plaintext = Zeroizing::new(hession_sync::decrypt(key, &config.vault_id, &record)?);
-            let replacement = hession_sync::encrypt(
-                key,
-                &config.vault_id,
-                &uuid::Uuid::new_v4().to_string(),
-                &config.device_id,
-                &plaintext,
-            )?;
-            let _guard = db::background_write(&conn).map_err(|e| e.to_string())?;
-            hession_core::indexing::check_epoch(&conn, expected_epoch)?;
-            let tx = sql(conn.unchecked_transaction())?;
-            sql(tx.execute("UPDATE replication_outbox SET record_id=?,record_json=? WHERE record_id=? AND vault_id=?",params![replacement.id,serde_json::to_string(&replacement).map_err(|_|"Could not rewrap queued record")?,id,config.vault_id]))?;
-            sql(tx.commit())?;
-            record = replacement;
+            let restarted = {
+                let _guard = db::background_write(&conn).map_err(|e| e.to_string())?;
+                hession_core::indexing::check_epoch(&conn, expected_epoch)?;
+                let tx = sql(conn.unchecked_transaction())?;
+                let restarted = restart_queued_revision(&tx, config, key, &revision, &record)?;
+                sql(tx.commit())?;
+                restarted
+            };
+            if !restarted {
+                capture(path, config, key, expected_epoch)?;
+            }
+            continue;
         }
         check_cancel(path)?;
         hession_core::indexing::check_epoch(&conn, expected_epoch)?;
@@ -1566,10 +1888,17 @@ fn push(
         }
         let _guard = db::background_write(&conn).map_err(|e| e.to_string())?;
         hession_core::indexing::check_epoch(&conn, expected_epoch)?;
-        sql(conn.execute(
-            "DELETE FROM replication_outbox WHERE record_id=? AND vault_id=?",
+        let tx = sql(conn.unchecked_transaction())?;
+        sql(tx.execute(
+            "UPDATE replication_outbox SET acknowledged=1 WHERE record_id=? AND vault_id=?",
             params![record.id, config.vault_id],
         ))?;
+        sql(tx.execute(
+            "DELETE FROM replication_outbox WHERE vault_id=?1 AND revision_id=?2
+             AND NOT EXISTS(SELECT 1 FROM replication_outbox WHERE vault_id=?1 AND revision_id=?2 AND acknowledged=0)",
+            params![config.vault_id, revision],
+        ))?;
+        sql(tx.commit())?;
         progress()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1599,27 +1928,55 @@ fn transfer(path: &Path, config: &Config, secrets: &Secrets) -> Result<(), Strin
         hession_core::indexing::check_epoch(&conn, expected_epoch)?;
         init_schema(&conn)?;
     }
-    // Authenticate the key before preparing uploads, but do not apply remote
-    // changes until local offline edits have become immutable revisions.
-    check_cancel(path)?;
-    hession_core::indexing::check_epoch(&conn, expected_epoch)?;
-    let probe: Feed = response(
-        http.get(format!("{}/v1/records", config.relay_url))
-            .query(&[("after", 0), ("limit", 1)])
-            .bearer_auth(&secrets.device_token)
-            .send(),
-    )?;
-    if let Some(record) = probe.records.first() {
-        let _plaintext = Zeroizing::new(hession_sync::decrypt(
-            &key,
-            &config.vault_id,
-            &RelayRecord {
-                id: record.id.clone(),
-                device_id: record.device_id.clone(),
+    // Find an authenticated record before permitting uploads to an existing
+    // vault. A damaged earlier record cannot hide a valid later one.
+    let mut probe_cursor = 0;
+    let mut saw_supported_record = false;
+    'probe: loop {
+        check_cancel(path)?;
+        hession_core::indexing::check_epoch(&conn, expected_epoch)?;
+        let feed: Feed = response(
+            http.get(format!("{}/v1/records", config.relay_url))
+                .query(&[("after", probe_cursor), ("limit", 32)])
+                .bearer_auth(&secrets.device_token)
+                .send(),
+        )?;
+        if feed.records.is_empty() && feed.cursor == 0 && probe_cursor == 0 && !feed.has_more {
+            break;
+        }
+        let mut sequence = probe_cursor;
+        for record in &feed.records {
+            sequence += 1;
+            if record.sequence != sequence || sequence > feed.cursor {
+                return Err("Relay returned out-of-order records".into());
+            }
+        }
+        if feed.records.is_empty() || feed.records.len() > 100 || sequence != feed.cursor {
+            return Err("Relay returned an invalid change feed".into());
+        }
+        for record in feed.records {
+            if record.key_epoch != hession_sync::PROTOCOL_VERSION {
+                continue; // Old relays could retain envelopes unsupported by protocol v1.
+            }
+            saw_supported_record = true;
+            let portable = RelayRecord {
+                id: record.id,
+                device_id: record.device_id,
                 key_epoch: record.key_epoch,
-                payload: record.payload.clone(),
-            },
-        )?);
+                payload: record.payload,
+            };
+            if let Ok(plaintext) = hession_sync::decrypt(&key, &config.vault_id, &portable) {
+                drop(Zeroizing::new(plaintext));
+                break 'probe;
+            }
+        }
+        if !feed.has_more {
+            if !saw_supported_record {
+                break;
+            }
+            return Err("Encrypted record authentication failed for this vault.".into());
+        }
+        probe_cursor = feed.cursor;
     }
     set_phase("Preparing uploads");
     capture(path, config, &key, expected_epoch)?;
@@ -2200,6 +2557,24 @@ mod tests {
     }
 
     #[test]
+    fn synced_workspaces_are_scoped_by_vault_and_writer() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::init_schema(&conn).unwrap();
+        let local = db::get_or_create_workspace(&conn, "/shared/work").unwrap();
+        let a =
+            db::get_or_create_synced_workspace(&conn, "vault-a", "writer", "/shared/work").unwrap();
+        let b =
+            db::get_or_create_synced_workspace(&conn, "vault-a", "other", "/shared/work").unwrap();
+        let c =
+            db::get_or_create_synced_workspace(&conn, "vault-b", "writer", "/shared/work").unwrap();
+        assert_eq!(
+            a,
+            db::get_or_create_synced_workspace(&conn, "vault-a", "writer", "/shared/work").unwrap()
+        );
+        assert_eq!(std::collections::HashSet::from([local, a, b, c]).len(), 4);
+    }
+
+    #[test]
     fn malicious_feed_pages_cannot_skip_records_or_partially_commit() {
         let _test = TEST_NETWORK_LOCK.lock().unwrap();
         STOP.store(false, Ordering::Release);
@@ -2225,7 +2600,7 @@ mod tests {
         )
         .unwrap();
         let row = |sequence: i64| json!({"sequence":sequence,"id":record.id,"deviceId":record.device_id,"keyEpoch":record.key_epoch,"payload":record.payload});
-        let malformed = json!({"sequence":2,"id":"malformed","deviceId":"peer","keyEpoch":1,"payload":"bm90LWFuLWVudmVsb3Bl"});
+        let corrupt = json!({"sequence":1,"id":"damaged","deviceId":"peer","keyEpoch":1,"payload":"bm90LWFuLWVudmVsb3Bl"});
         let pages = [
             json!({"records":[row(2)],"cursor":2,"hasMore":false}),
             json!({"records":[row(1)],"cursor":2,"hasMore":false}),
@@ -2233,9 +2608,11 @@ mod tests {
             json!({"records":[],"cursor":-1,"hasMore":false}),
             json!({"records":[],"cursor":0,"hasMore":true}),
             json!({"records":[row(1),row(1)],"cursor":1,"hasMore":false}),
-            json!({"records":[row(1),malformed],"cursor":2,"hasMore":false}),
+            json!({"records":[row(1),{"sequence":2,"id":"future","deviceId":"peer","keyEpoch":2,"payload":""}],"cursor":2,"hasMore":false}),
+            json!({"records":[corrupt,row(2)],"cursor":2,"hasMore":false}),
         ];
         for (index, page) in pages.into_iter().enumerate() {
+            let recovers = index >= 6;
             let server = Server::with_router(axum::Router::new().route(
                 "/v1/records",
                 axum::routing::get(move || {
@@ -2258,18 +2635,34 @@ mod tests {
             save(&path, &config).unwrap();
             let conn = db::open_db(&path).unwrap();
             init_schema(&conn).unwrap();
-            assert!(
-                pull(
-                    &path,
-                    &config,
-                    &key,
-                    &secrets,
-                    &client().unwrap(),
-                    hession_core::indexing::epoch(&db::open_db(&path).unwrap()).unwrap()
-                )
-                .is_err(),
-                "accepted malicious page {index}"
+            let result = pull(
+                &path,
+                &config,
+                &key,
+                &secrets,
+                &client().unwrap(),
+                hession_core::indexing::epoch(&conn).unwrap(),
             );
+            if recovers {
+                result.unwrap();
+                assert_eq!(settings(&path).unwrap()["rejectedRecords"], 1);
+                assert_eq!(
+                    conn.query_row("SELECT cursor FROM replication_checkpoint", [], |row| row
+                        .get::<_, i64>(
+                        0
+                    ))
+                    .unwrap(),
+                    2
+                );
+                assert_eq!(
+                    conn.query_row("SELECT COUNT(*) FROM session", [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                continue;
+            }
+            assert!(result.is_err(), "accepted invalid page {index}");
             for table in [
                 "session",
                 "replication_chunk",
@@ -2390,7 +2783,7 @@ mod tests {
             id,
             2,
             "user",
-            "api_key=supersecret123456 and sk-abcdefghijklmnopqrstuvwxyz012345",
+            "api_key=supersecret123456 and sk-abcdefghijklmnopqrstuvwxyz012345\nAuthorization: Basic fixture-basic-value\n<system-reminder>fixture-hidden-context</system-reminder>",
         );
         append(
             &conn,
@@ -2407,6 +2800,8 @@ mod tests {
         for secret in [
             "hidden-raw-secret",
             "supersecret123456",
+            "fixture-basic-value",
+            "fixture-hidden-context",
             "sk-abcdefghijklmnopqrstuvwxyz012345",
             "system-instructions-must-not-transfer",
             "private-reasoning-must-not-transfer",
@@ -2418,6 +2813,154 @@ mod tests {
         assert!(encoded.contains("Please fix the parser"));
         assert!(encoded.contains("[REDACTED]"));
         assert!(encoded.contains("Read"));
+    }
+
+    #[test]
+    fn replay_adopts_a_restored_synced_row_and_preserves_its_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.sqlite");
+        let id = fixture(&source, "portable-backup-fixture");
+        let snapshot = Snapshot {
+            version: 1,
+            session_id: "restored-session".into(),
+            revision_id: "restored-original".into(),
+            parent_revision: None,
+            content: content(&db::open_db(&source).unwrap(), id).unwrap(),
+        };
+        let conn = db::open_db(&dir.path().join("receiver.sqlite")).unwrap();
+        init_schema(&conn).unwrap();
+        apply_snapshot(&conn, &snapshot, "vault").unwrap();
+        let id = conn
+            .query_row("SELECT id FROM session", [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO session_review(session_id,note) VALUES(?, 'Backup note')",
+            [id],
+        )
+        .unwrap();
+        conn.execute_batch("DELETE FROM replication_revision; DELETE FROM replication_identity; DELETE FROM replication_publication;").unwrap();
+        apply_snapshot(&conn, &snapshot, "vault").unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM session", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT local_session_id FROM replication_identity",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            id
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT note FROM session_review WHERE session_id=?",
+                [id],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "Backup note"
+        );
+    }
+
+    #[test]
+    fn new_writer_restarts_a_complete_upload_after_an_acknowledged_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.sqlite");
+        let id = fixture(&source, "re-pair-fixture");
+        let conn = db::open_db(&source).unwrap();
+        init_schema(&conn).unwrap();
+        append(&conn, id, 2, "assistant", &"fixture text ".repeat(48_000));
+        let snapshot = Snapshot {
+            version: 1,
+            session_id: "pending-session".into(),
+            revision_id: "pending-revision".into(),
+            parent_revision: None,
+            content: content(&conn, id).unwrap(),
+        };
+        let key = LibraryKey::generate();
+        let config = Config {
+            vault_id: "vault".into(),
+            device_id: "new-writer".into(),
+            ..Config::default()
+        };
+        let receiver = db::open_db(&dir.path().join("receiver.sqlite")).unwrap();
+        init_schema(&receiver).unwrap();
+        let mut first = None;
+        let mut count = 0;
+        for chunk in hession_sync::chunk_stream(&snapshot).unwrap() {
+            let record = hession_sync::encrypt(
+                &key,
+                "vault",
+                &format!("old-record-{}", chunk.index),
+                "old-writer",
+                &serde_json::to_vec(&chunk).unwrap(),
+            )
+            .unwrap();
+            conn.execute("INSERT INTO replication_outbox(record_id,vault_id,revision_id,record_json,acknowledged) VALUES(?,'vault',?,?,?)",
+                params![record.id,snapshot.revision_id,serde_json::to_string(&record).unwrap(),chunk.index == 0]).unwrap();
+            if chunk.index == 0 {
+                apply_chunk(
+                    &receiver,
+                    &config,
+                    &key,
+                    &FeedRecord {
+                        sequence: 1,
+                        id: record.id.clone(),
+                        device_id: record.device_id.clone(),
+                        key_epoch: 1,
+                        payload: record.payload.clone(),
+                    },
+                )
+                .unwrap();
+                first = Some(record);
+            }
+            count += 1;
+        }
+        assert!(count > 1);
+        let transaction = conn.unchecked_transaction().unwrap();
+        assert!(restart_queued_revision(
+            &transaction,
+            &config,
+            &key,
+            &snapshot.revision_id,
+            &first.unwrap()
+        )
+        .unwrap());
+        transaction.commit().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT record_json FROM replication_outbox WHERE acknowledged=0 ORDER BY rowid",
+            )
+            .unwrap();
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        for (index, encoded) in rows.enumerate() {
+            let record: RelayRecord = serde_json::from_str(&encoded.unwrap()).unwrap();
+            assert_eq!(record.device_id, "new-writer");
+            apply_chunk(
+                &receiver,
+                &config,
+                &key,
+                &FeedRecord {
+                    sequence: index as i64 + 2,
+                    id: record.id,
+                    device_id: record.device_id,
+                    key_epoch: 1,
+                    payload: record.payload,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            receiver
+                .query_row("SELECT count(*) FROM session", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -2691,7 +3234,7 @@ mod tests {
         .unwrap();
         let second:Enrollment=response(http.post(format!("{}/v1/devices/join",server.url)).json(&json!({"deviceId":"desktop","deviceName":"Desktop","invitation":invitation["invitation"]})).send()).unwrap();
         let path_b = dir.path().join("b/library.sqlite");
-        let (config_b, secrets_b) = config_for(&path_b, &server.url, second, &key);
+        let (mut config_b, secrets_b) = config_for(&path_b, &server.url, second, &key);
         transfer(&path_b, &config_b, &secrets_b).unwrap();
         let conn_b = db::open_db(&path_b).unwrap();
         let id_b: i64 = conn_b
@@ -2733,6 +3276,14 @@ mod tests {
             1,
             "downloaded content must not echo-upload"
         );
+        // The downloaded workspace needs its own explicit upload consent.
+        let synced_scope = settings(&path_b).unwrap()["workspaces"][0]["path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(synced_scope, "/work/project");
+        config_b.scope = vec![synced_scope];
+        save(&path_b, &config_b).unwrap();
         let conn_a = db::open_db(&path_a).unwrap();
         append(&conn_a, id_a, 5, "user", "Laptop continued offline.");
         append(&conn_b, id_b, 5, "user", "Desktop continued offline.");
@@ -3092,8 +3643,8 @@ mod tests {
             );
         }
 
-        // Authentication failure rolls back the page cursor and cannot create
-        // a transcript, even for an authenticated writer's malformed record.
+        // A damaged record advances the checkpoint with a durable rejection.
+        // It must never create a transcript.
         let cursor_before: i64 = conn_b
             .query_row(
                 "SELECT cursor FROM replication_checkpoint WHERE vault_id=?",
@@ -3103,7 +3654,10 @@ mod tests {
             .unwrap();
         let malicious:Value=response(http.post(format!("{}/v1/records",server.url)).bearer_auth(&secrets_a.device_token).json(&json!({"records":[{"id":"malformed-record","deviceId":config_a.device_id,"keyEpoch":1,"payload":"bm90LWFuLWVudmVsb3Bl"}]})).send()).unwrap();
         assert_eq!(malicious["accepted"], 1);
-        assert!(transfer(&path_b, &config_b, &secrets_b).is_err());
+        let sessions_before: i64 = conn_b
+            .query_row("SELECT COUNT(*) FROM session", [], |row| row.get(0))
+            .unwrap();
+        transfer(&path_b, &replay, &secrets_b).unwrap();
         assert_eq!(
             conn_b
                 .query_row(
@@ -3112,7 +3666,15 @@ mod tests {
                     |r| r.get::<_, i64>(0)
                 )
                 .unwrap(),
-            cursor_before
+            cursor_before + 1
+        );
+        assert_eq!(settings(&path_b).unwrap()["rejectedRecords"], 1);
+        assert_eq!(
+            conn_b
+                .query_row("SELECT COUNT(*) FROM session", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            sessions_before
         );
     }
     #[test]

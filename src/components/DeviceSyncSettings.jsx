@@ -142,7 +142,7 @@ export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onH
           {(settings.workspaces || []).map(workspace => <label className="settings-switch" key={workspace.path}>
             <input type="checkbox" checked={scope.includes(workspace.path)} onChange={event => {
               setScope(value => event.target.checked ? [...value, workspace.path] : value.filter(path => path !== workspace.path)); setPreview(null);
-            }}/><span>{workspace.path} <small>({workspace.count} sessions)</small></span>
+            }}/><span>{workspace.label || workspace.path} <small>({workspace.count} sessions)</small></span>
           </label>)}
           {!settings.workspaces?.length && <p className="terminal-settings-hint">No imported workspaces yet. Refresh histories before selecting uploads.</p>}
         </div>
@@ -185,6 +185,7 @@ export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onH
         <button type="button" className="btn" disabled={!!busy} onClick={() => copy(pairing.invitation)}><Copy size={14}/>Copy invitation</button>
       </>}
     </>}
+    {settings?.rejectedRecords > 0 && <p className="data-status" role="status">Skipped {settings.rejectedRecords} damaged sync {settings.rejectedRecords === 1 ? 'record' : 'records'}. Other history can still sync.</p>}
     {busy && <p className="data-status" role="status"><LoaderCircle className="spin" size={14}/>{busy === 'sync' ? `Syncing · ${settings?.status?.phase || 'connecting'} · ${settings?.status?.uploaded || 0} uploaded · ${settings?.status?.downloaded || 0} downloaded` : 'Working…'}</p>}
     {error && <p className="data-warning" role="alert">{error}</p>}
     {message && <p className="data-success" role="status">{message}</p>}

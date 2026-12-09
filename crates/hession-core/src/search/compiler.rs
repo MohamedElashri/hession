@@ -95,6 +95,15 @@ impl Compiler {
     }
     fn filters(&mut self, f: &SearchFilters) -> Vec<String> {
         let mut out = Vec::new();
+        if let Some(predicate) = f.archive_scope.predicate() {
+            out.push(predicate.into());
+        }
+        if !f.work_link.is_empty() {
+            let link = self.bind(f.work_link.clone());
+            out.push(format!(
+                "s.id IN (SELECT session_id FROM session_work_link WHERE url={link})"
+            ));
+        }
         for (column, value) in [("s.family", &f.agent), ("s.project", &f.project)] {
             if !value.is_empty() {
                 let p = self.bind(value.clone());
@@ -204,6 +213,9 @@ pub(super) fn execute(
     let mut score_parts = Vec::new();
     let mut hit_unions = Vec::new();
     let mut metadata_locations = Vec::new();
+    if !r.filters.work_link.is_empty() {
+        metadata_locations.push(("work link", "1".into()));
+    }
     for (index, term) in c.positives.clone() {
         let target = if r.mode == SearchMode::Messages {
             " AND h.id=e.id"
@@ -295,6 +307,11 @@ pub(super) fn execute(
     // Select bounded metadata/IDs first, never whole transcripts. Excerpts are
     // fetched below by authorized IDs inside this same scoped snapshot.
     let metadata="s.id,s.workspace_id,substr(s.title,1,512),substr(s.family,1,128),substr(s.project,1,2048),substr(s.host,1,255),substr(s.activity_at,1,64)";
+    let archived = if r.visibility == SearchVisibility::AllIndexedText {
+        "(SELECT r.archived FROM session_review r WHERE r.session_id=s.id AND r.archived=1)"
+    } else {
+        "NULL"
+    };
     let sql = if r.mode == SearchMode::Sessions {
         // Rank/filter before finding an excerpt entry. A broad query should
         // not sort every session's transcript just to return twenty rows.
@@ -304,10 +321,10 @@ pub(super) fn execute(
         } else {
             ""
         };
-        format!("WITH {} SELECT {metadata},{entry_select},s.score,s.locations{entry_location} FROM ranked s {join} ORDER BY s.score ASC,julianday(s.activity_at) DESC,s.id DESC,ordinal ASC,entry_id ASC",c.ctes.join(","))
+        format!("WITH {} SELECT {metadata},{entry_select},s.score,s.locations{entry_location},{archived} FROM ranked s {join} ORDER BY s.score ASC,julianday(s.activity_at) DESC,s.id DESC,ordinal ASC,entry_id ASC",c.ctes.join(","))
     } else {
         c.ctes.push(format!("ranked_messages AS MATERIALIZED (SELECT s.id AS session_id,e.id AS entry_id,e.ordinal,({score}) AS score,julianday(s.activity_at) AS activity_sort FROM scoped s {join} WHERE {} ORDER BY score ASC,activity_sort DESC,s.id DESC,e.ordinal ASC,e.id ASC LIMIT {limit} OFFSET {offset})",predicates.join(" AND ")));
-        format!("WITH {} SELECT {metadata},{entry_select},ranked.score,({locations}) AS locations FROM ranked_messages ranked JOIN scoped s ON s.id=ranked.session_id JOIN entry e ON e.id=ranked.entry_id ORDER BY ranked.score ASC,ranked.activity_sort DESC,s.id DESC,e.ordinal ASC,e.id ASC",c.ctes.join(","))
+        format!("WITH {} SELECT {metadata},{entry_select},ranked.score,({locations}) AS locations,{archived} FROM ranked_messages ranked JOIN scoped s ON s.id=ranked.session_id JOIN entry e ON e.id=ranked.entry_id ORDER BY ranked.score ASC,ranked.activity_sort DESC,s.id DESC,e.ordinal ASC,e.id ASC",c.ctes.join(","))
     };
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(c.params.iter()), |row| {
@@ -325,6 +342,7 @@ pub(super) fn execute(
             starred: false,
             tags: Vec::new(),
             score: row.get(9)?,
+            archived: row.get(11)?,
             excerpt: None,
             highlights: Vec::new(),
             matching_locations: row

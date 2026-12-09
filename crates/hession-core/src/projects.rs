@@ -166,29 +166,29 @@ pub fn project_on_connection(
         return Err(ProjectError::OutsideScope);
     }
     check_project_metadata(conn, workspace_id)?;
-    let mut project=conn.query_row(
-        "SELECT w.id,substr(w.path,1,4097),substr(w.display_name,1,4097),
+    let (mut project, key_path)=conn.query_row(
+        "SELECT w.id,substr(CASE WHEN w.path GLOB 'hession-sync-workspace://*' THEN coalesce(w.display_name,w.path) ELSE w.path END,1,4097),substr(w.display_name,1,4097),
         substr(min(s.host),1,4097),count(DISTINCT coalesce(s.host,'')),count(s.id),
         substr(max(coalesce(s.last_event_at,s.started_at)),1,128),
         sum(CASE WHEN s.id IS NOT NULL AND s.host IS NULL AND s.source_uri NOT LIKE 'hession-sync://%' THEN 1 ELSE 0 END),
         sum(CASE WHEN s.host IS NOT NULL AND s.source_uri NOT LIKE 'hession-sync://%' THEN 1 ELSE 0 END),
-        sum(CASE WHEN s.source_uri LIKE 'hession-sync://%' THEN 1 ELSE 0 END)
+        sum(CASE WHEN s.source_uri LIKE 'hession-sync://%' THEN 1 ELSE 0 END),substr(w.path,1,4097)
         FROM workspace w LEFT JOIN session s NOT INDEXED ON s.workspace_id=w.id WHERE w.id=? GROUP BY w.id",
         [workspace_id],
-        |row|Ok(Project {
+        |row|Ok((Project {
             workspace_id:row.get(0)?,project_key:String::new(),recorded_path:row.get(1)?,
             display_name:row.get(2)?,host:row.get(3)?,ambiguous_host:row.get::<_,i64>(4)?>1,
             session_count:row.get::<_,i64>(5)? as u64,last_activity_at:row.get(6)?,
             local_session_count:row.get::<_,i64>(7)? as u64,
             remote_session_count:row.get::<_,i64>(8)? as u64,
             synced_session_count:row.get::<_,i64>(9)? as u64,
-        })
+        }, row.get::<_,String>(10)?))
     ).optional()?.ok_or(ProjectError::OutsideScope)?;
     bounded(project.recorded_path.clone())?;
     if let Some(host) = &project.host {
         bounded(host.clone())?;
     }
-    project.project_key = project_key(&project.recorded_path);
+    project.project_key = project_key(&key_path);
     Ok(project)
 }
 
