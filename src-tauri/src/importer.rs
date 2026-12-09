@@ -640,7 +640,9 @@ impl LocalCatalog {
 }
 
 fn safe_mirrored_source(family: &str, file: &Path) -> bool {
-    if !crate::remote::guard_mirrored_path(file) {
+    if !crate::remote::guard_mirrored_path(file)
+        || (is_database_file(file) && !crate::remote::published_database(file))
+    {
         return false;
     }
     source_paths(family, file).iter().all(|path| {

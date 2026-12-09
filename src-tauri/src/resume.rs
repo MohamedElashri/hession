@@ -321,10 +321,27 @@ fn output_reader(
 /// Nonblocking pipes avoid hanging when descendants inherit stdout/stderr.
 #[cfg(unix)]
 pub(crate) fn bounded_output(
-    mut command: Command,
+    command: Command,
     timeout: std::time::Duration,
     limit: u64,
 ) -> Result<std::process::Output, String> {
+    let mut stdout = Vec::new();
+    let (status, stderr) = bounded_output_into(command, timeout, limit, &mut stdout, || false)?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn bounded_output_into(
+    mut command: Command,
+    timeout: std::time::Duration,
+    limit: u64,
+    output: &mut impl std::io::Write,
+    cancelled: impl Fn() -> bool,
+) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
     use std::io::{ErrorKind, Read};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
@@ -351,22 +368,31 @@ pub(crate) fn bounded_output(
         }
         Ok(())
     }
-    fn drain(stream: &mut impl Read, bytes: &mut Vec<u8>, limit: u64) -> Result<bool, String> {
-        let mut chunk = [0u8; 8_192];
-        loop {
+    fn drain(
+        stream: &mut impl Read,
+        output: &mut impl std::io::Write,
+        count: &mut u64,
+        limit: u64,
+    ) -> Result<bool, String> {
+        let mut chunk = [0u8; 16_384];
+        for _ in 0..32 {
             match stream.read(&mut chunk) {
                 Ok(0) => return Ok(true),
                 Ok(n) => {
-                    if bytes.len() as u64 + n as u64 > limit {
+                    *count = count.saturating_add(n as u64);
+                    if *count > limit {
                         return Err("process output exceeded the size limit".into());
                     }
-                    bytes.extend_from_slice(&chunk[..n]);
+                    output
+                        .write_all(&chunk[..n])
+                        .map_err(|error| error.to_string())?;
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => return Err("could not read bounded process output".into()),
             }
         }
+        Ok(false)
     }
     command
         .process_group(0)
@@ -390,15 +416,24 @@ pub(crate) fn bounded_output(
     nonblocking(&stdout)?;
     nonblocking(&stderr)?;
     let deadline = std::time::Instant::now() + timeout;
-    let (mut stdout_bytes, mut stderr_bytes) = (Vec::new(), Vec::new());
+    let mut stderr_bytes = Vec::new();
+    let (mut stdout_count, mut stderr_count) = (0, 0);
     let (mut stdout_done, mut stderr_done) = (false, false);
     let mut status = None;
     loop {
+        if cancelled() {
+            return Err("Process cancelled".into());
+        }
         if !stdout_done {
-            stdout_done = drain(&mut stdout, &mut stdout_bytes, limit)?;
+            stdout_done = drain(&mut stdout, output, &mut stdout_count, limit)?;
         }
         if !stderr_done {
-            stderr_done = drain(&mut stderr, &mut stderr_bytes, limit)?;
+            stderr_done = drain(
+                &mut stderr,
+                &mut stderr_bytes,
+                &mut stderr_count,
+                limit.min(1024 * 1024),
+            )?;
         }
         if status.is_none() {
             status = child
@@ -414,11 +449,7 @@ pub(crate) fn bounded_output(
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    Ok(std::process::Output {
-        status: status.expect("completed process status"),
-        stdout: stdout_bytes,
-        stderr: stderr_bytes,
-    })
+    Ok((status.expect("completed process status"), stderr_bytes))
 }
 
 #[cfg(not(unix))]
