@@ -923,6 +923,24 @@ mod tests {
     }
 
     #[test]
+    fn recycled_native_path_keeps_the_old_session_and_annotations() {
+        let (_dir, file, mut conn, mut pricing) = fixture();
+        let history = include_str!("../tests/fixtures/codex-concurrency.jsonl");
+        let first = serde_json::from_str::<Value>(history.lines().next().unwrap()).unwrap();
+        let old = first["payload"]["id"].as_str().unwrap();
+        fs::write(&file, history).unwrap();
+        run(&mut conn, &file, "codex", &mut pricing).unwrap();
+        let id = scalar(&conn, "SELECT id FROM session");
+        conn.execute("INSERT INTO session_annotation VALUES(?,1)", [id])
+            .unwrap();
+        fs::write(&file, history.replace(old, "recycled-native-session")).unwrap();
+        run(&mut conn, &file, "codex", &mut pricing).unwrap();
+        assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM session"), 2);
+        assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM entry"), 8);
+        assert_eq!(scalar(&conn, "SELECT COUNT(*) FROM session_annotation a JOIN session s ON s.id=a.session_id WHERE s.source_uri LIKE 'hession-retired://%'"), 1);
+    }
+
+    #[test]
     fn corrupt_summary_rebuilds_automatically_without_losing_annotations() {
         let (_dir, file, mut conn, mut pricing) = fixture();
         fs::write(

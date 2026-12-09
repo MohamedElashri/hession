@@ -32,11 +32,12 @@ chrono = { version = "0.4", features = ["clock"] }
 chrono-tz = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "charset", "http2", "json", "blocking"] }
 thiserror = "2"
-rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks", "backup"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks", "backup", "limits"] }
 tempfile = "3"
 hession-sync = { path = "../crates/hession-sync" }
 keyring = { version = "3.6.3", features = ["apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
 zeroize = "1"
+sha2 = "0.10"
 libc = "0.2"
 notify = "=8.2.0"
 tauri-plugin-single-instance = "2.5.5"

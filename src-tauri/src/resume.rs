@@ -1109,6 +1109,9 @@ fn derive_resume_key(
 }
 
 fn build_plan(row: &SessionRow) -> Result<ResumePlan, String> {
+    if row.source_uri.starts_with("hession-retired://") {
+        return Err("The native history file now belongs to another session. Use Continue in… to start from this saved transcript.".into());
+    }
     if row.source_uri.starts_with("hession-sync://") {
         return Err("This is a library copy received through private sync, not a native harness session. Use Continue in… to start a new session here, or resume on its original machine.".into());
     }
