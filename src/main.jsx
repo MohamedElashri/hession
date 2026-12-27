@@ -7,8 +7,11 @@ import { ARCHIVE_LABELS, normalizeWorkLink } from './session-review.js';
 import TranscriptPagination from './components/TranscriptPagination.jsx';
 import ReadingControls, { BrowseSessions, PanelResize } from './components/ReadingControls.jsx';
 import { applyReadingWidths, createReadingLayout } from './reading-layout.js';
+import { captureReadingPosition, createReadingPositions, isTranscriptView, restoreReadingPosition } from './reading-position.js';
+import { rememberOpenedSession } from './recent-sessions.js';
 import { createLibraryRefresh } from './library-refresh.js';
 import DeveloperSearch from './components/DeveloperSearch.jsx';
+import { createSearchNavigation } from './search-navigation.js';
 import SessionSearchToolbar from './components/SessionSearchToolbar.jsx';
 import MessageBookmarks, { MessageBookmarkButton } from './components/MessageBookmarks.jsx';
 import OptionFilter from './components/OptionFilter.jsx';
@@ -38,6 +41,7 @@ import { createLiveCommands } from './live-state.js';
 import useAppearance from './useAppearance.js';
 import useIndexing from './useIndexing.js';
 import IndexingControl from './components/IndexingControl.jsx';
+import { EmptyLibrary, HistoryRefreshFeedback, LibraryReadFailure } from './components/LibraryStatus.jsx';
 import { Conversation, PromptIndex } from './components/Conversation.jsx';
 import ToolActivity, { TextPanel } from './components/ToolActivity.jsx';
 import { readNavigation, writeNavigation } from './navigation.js';
@@ -59,6 +63,7 @@ import { parseDate, filterSince, calendarDayDifference } from './dates.js';
 import { agentColors, familyLabel, shortPath } from './labels.js';
 
 const PAGE_SIZE=20;
+const sessionReaderKey=navigation=>navigation.view==='sessions'&&navigation.selected!=null?String(navigation.selected):null;
 function matchesTranscriptToken(readToken, targetToken) {
   if (!targetToken) return true;
   if (targetToken.startsWith('b1:')) {
@@ -101,6 +106,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     : loadedDetail,[loadedDetail,expandedTranscript]);
   const [searchEngine,setSearchEngine]=useState(()=>{try{return localStorage.getItem(storageKey('search-engine'))==='legacy'?'legacy':'developer';}catch{return 'developer';}});
   const [developerResultMode,setDeveloperResultMode]=useState('sessions');
+  const [openedDeveloperHit,setOpenedDeveloperHit]=useState(null);
+  const [searchNavigation]=useState(createSearchNavigation);
+  const [resultReturn,setResultReturn]=useState(null);
+  const resultsSection=useRef(null),resultScopeRef=useRef(null),restoredResults=useRef(null);
+  const rememberResults=useRef(()=>{});
   const [savedSearches,setSavedSearches]=useState(readSavedSearches);
   const [savedSearchesOpen,setSavedSearchesOpen]=useState(false);
   const [savedSearchRun,setSavedSearchRun]=useState(0);
@@ -137,11 +147,20 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [timeFilter,setTimeFilter]=useState(''),[modelFilters,setModelFilters]=useState([]),[branchFilter,setBranchFilter]=useState(''),[toolFilters,setToolFilters]=useState([]);
   const [sync,setSync]=useState({running:false}),[syncError,setSyncError]=useState('');
   const [syncStarting,setSyncStarting]=useState(false),[syncStopping,setSyncStopping]=useState(false);
+  const [syncSettling,setSyncSettling]=useState(false);
   const [autoSync,setAutoSync]=useState(()=>{try{return localStorage.getItem(storageKey('auto-sync'))!=='false';}catch{return true;}});
-  const [libraryReady,setLibraryReady]=useState(false),[syncStatusReady,setSyncStatusReady]=useState(false);
-  const startupSyncHandled=useRef(false),syncLaunchPending=useRef(false);
+  const [libraryReady,setLibraryReady]=useState(false);
+  const [historyStatus,setHistoryStatus]=useState('loading'),[historyStatusAttempt,setHistoryStatusAttempt]=useState(0);
+  const [startupRefreshHandled,setStartupRefreshHandled]=useState(!autoSync);
+  const syncStatusReady=historyStatus==='ready';
+  const startupSyncHandled=useRef(!autoSync),syncLaunchPending=useRef(false);
+  const markStartupRefreshHandled=useCallback(()=>{
+    startupSyncHandled.current=true;
+    setStartupRefreshHandled(true);
+  },[]);
   const toggleAutoSync=()=>{
     const next=!autoSync;
+    if(!next)markStartupRefreshHandled();
     try{localStorage.setItem(storageKey('auto-sync'),String(next));}catch{setNotice('Could not save the startup sync preference.');}
     setAutoSync(next);
   };
@@ -160,11 +179,32 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [loading,setLoading]=useState(true),[detailLoading,setDetailLoading]=useState(false),[notice,setNotice]=useState('');
   const [detailError,setDetailError]=useState('');
   const [entryFilter,setEntryFilter]=useState('all'); // full log: 'all' | 'user' | 'assistant' | 'tool' | 'event'
-  // 'conversation' (dialogue as turns) | 'prompts' (index of prompts) | 'log' (every entry)
-  const [transcriptView,setTranscriptViewState]=useState(()=>{try{return localStorage.getItem(storageKey('transcript-view'))||'conversation';}catch{return 'conversation';}});
-  const setTranscriptView=v=>{setTranscriptViewState(v);try{localStorage.setItem(storageKey('transcript-view'),v);}catch{/* preference only */}};
-  const [detailPage,setDetailPage]=useState(1); // A 1-based page number or 'last'.
+  const [navigation,setNavigation]=useState(readNavigation);
+  const navigationRef=useRef(navigation);
+  const {view,selected}=navigation;
+  const readerSession=sessionReaderKey(navigation);
+  const [readingPositions]=useState(createReadingPositions);
+  const [restorePosition,setRestorePosition]=useState(()=>readingPositions.get(readerSession));
+  const [preferredTranscriptView,setPreferredTranscriptView]=useState(()=>{
+    try {
+      const saved=localStorage.getItem(storageKey('transcript-view'));
+      if(isTranscriptView(saved))return saved;
+    }catch{/* use default */}
+    return 'conversation';
+  });
+  const [transcriptViewOverride,setTranscriptViewOverride]=useState(null);
+  const transcriptView=transcriptViewOverride??preferredTranscriptView;
+  const chooseTranscriptView=next=>{
+    setPreferredTranscriptView(next);setTranscriptViewOverride(null);
+    try{localStorage.setItem(storageKey('transcript-view'),next);}catch{/* preference only */}
+  };
+  const [detailPage,setDetailPage]=useState(()=>restorePosition?.page??1); // 1-based, or 'last'.
   const transcriptRef=useRef(null),pageScroll=useRef(null);
+  const rememberReading=useRef(()=>{}),restoredReading=useRef(null);
+  const showTemporaryTranscript=next=>{
+    rememberReading.current();
+    setTranscriptViewOverride(next);
+  };
   const [searchTarget,setSearchTarget]=useState(null);
   const searchSnapshotMatches=matchesTranscriptToken(detail?.readToken,searchTarget?.sessionToken);
   const searchEntry=searchSnapshotMatches?(searchTarget?.entryId??null):null;
@@ -190,50 +230,76 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const {preferences,update:updateAppearance,saveError:appearanceSaveError}=useAppearance();
   const [currentTime,setCurrentTime]=useState(()=>Date.now());
   const [reportRevision,setReportRevision]=useState(0);
-  const [navigation,setNavigation]=useState(readNavigation);
-  const navigationRef=useRef(navigation);
   const sessionRequest=useRef(0),detailRequest=useRef(0),sortAnchorRef=useRef(null);
+  const detailCache=useRef(null),pendingRecentSession=useRef(null);
   // Mirrors whether a sync is in flight. Background refreshes read it so
   // lock-contention failures during sync stay silent instead of wiping UI.
   const syncActiveRef=useRef(false);
   useEffect(()=>{syncActiveRef.current=sync.running||syncStarting;});
-  const {view,selected}=navigation;
-  // Reset per-session UI when the selection changes, during render rather than
-  // in an effect (https://react.dev/learn/you-might-not-need-an-effect).
-  const [shownSelection,setShownSelection]=useState(selected);
-  if(shownSelection!==selected){
-    setShownSelection(selected);
+  // Reset per-session UI before reading a different session or returning from another view.
+  const [shownReader,setShownReader]=useState(readerSession);
+  if(shownReader!==readerSession){
+    setShownReader(readerSession);
     setExpandedTranscript(null);
     setEntryRead(null);
     setContinuationOpen(false);
     setResumeSession(null);
     setReaderDialog(null);
-    const target=sourceJump&&String(sourceJump.sessionId)===String(selected)?sourceJump:null;
-    setSearchTarget(target?{entryId:target.entryId,sessionToken:target.sessionToken}:null);setCollapsedEntries(new Set());setDetailPage(target?Math.floor(target.position/DETAIL_PAGE_SIZE)+1:1);
+    const target=sourceJump&&String(sourceJump.sessionId)===readerSession?sourceJump:null;
+    const saved=target?null:readingPositions.get(readerSession);
+    setRestorePosition(saved?{...saved}:null);
+    setTranscriptViewOverride(target?'log':null);
+    setSearchTarget(target?{entryId:target.entryId,sessionToken:target.sessionToken}:null);
+    setCollapsedEntries(new Set());
+    setDetailPage(target?Math.floor(target.position/DETAIL_PAGE_SIZE)+1:saved?.page??1);
   }
   // Back to the first page whenever the filters change.
   const developerSearchActive=searchEngine==='developer'&&Boolean(query.trim());
   const workLink=useMemo(()=>normalizeWorkLink(query)||'',[query]);
   const developerFilters=useMemo(()=>({excludeSubagents:!includeSubagents,agent:agentFilter,project:projectFilter,models:modelFilters,tools:toolFilters,branch:branchFilter,host:hostFilter,since:timeFilter,starred:starredOnly,tags:tagFilters,archiveScope,workLink}),[includeSubagents,agentFilter,projectFilter,modelFilters,toolFilters,branchFilter,hostFilter,timeFilter,starredOnly,tagFilters,archiveScope,workLink]);
+  const developerMode=workLink?'sessions':developerResultMode;
+  const developerScope=JSON.stringify(['developer',savedSearchRun,reviewRevision,workLink?'':query,developerFilters,developerMode]);
   const filterKey=JSON.stringify([includeSubagents,searchEngine,query,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters,archiveScope]);
   const [pageFilterKey,setPageFilterKey]=useState(filterKey);
   if(pageFilterKey!==filterKey){setPageFilterKey(filterKey);setPage(0);}
-  const navigate=useCallback((patch,{replace=false}={})=>{
-    const next={...navigationRef.current,...patch};
+  const listRequestKey=JSON.stringify([filterKey,page]);
+  const [loadedListKey,setLoadedListKey]=useState(null),[listFailure,setListFailure]=useState(null);
+  const navigate=useCallback((patch,{replace=false,focusResults=false}={})=>{
+    const current=navigationRef.current;
+    const next={...current,...patch};
+    if(sessionReaderKey(current)!==sessionReaderKey(next)){
+      rememberReading.current();
+      rememberResults.current();
+      pendingRecentSession.current=null;
+      setSourceJump(null);
+    }
+    if(current.view==='sessions'&&next.view!=='sessions'&&current.selected==null)rememberResults.current();
+    if(next.view==='sessions'&&(current.view!=='sessions'||focusResults)){
+      setResultReturn({scope:resultScopeRef.current,focus:focusResults});
+    }
     writeNavigation(next,{replace});
     navigationRef.current=next;
     setNavigation(next);
   },[]);
   const setView=nextView=>navigate({view:nextView});
+  const openWorkspaceFiles=workspaceId=>{
+    navigate(workspaceId==null?{view:'projects',workspaceId:null}:{view:'projects',workspaceId,selectionExplicit:true});
+    setMobileNav(false);focusAfterRender('.main-panel');
+  };
   const selectSession=useCallback(sessionId=>{
-    if(navigationRef.current.view==='sessions'&&String(navigationRef.current.selected)===String(sessionId))return;
+    const id=String(sessionId);
+    if(navigationRef.current.view==='sessions'&&String(navigationRef.current.selected)===id){
+      if(detailCache.current?.id===id&&detailCache.current.token)rememberOpenedSession(id,detailCache.current.token);
+      else pendingRecentSession.current=id;
+      return;
+    }
     // Invalidate the previous detail request before rendering the new selection.
     detailRequest.current++;
-    setSourceJump(null);
     pageScroll.current=null;
     if(readingLayout.getVisibility().searchVisible)readingLayout.update({searchVisible:false},{persist:false});
-    setDetailPage(1);setDetail(null);setDetailError('');setDetailLoading(true);
+    setDetail(null);setDetailError('');setDetailLoading(true);
     navigate({view:'sessions',selected:sessionId,selectionExplicit:true});
+    pendingRecentSession.current=id;
     setMobileNav(false);
   },[navigate,readingLayout,setMobileNav]);
   const updateAnalyticsNavigation=useCallback(patch=>{
@@ -242,18 +308,32 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   useEffect(()=>{
     writeNavigation(navigationRef.current,{replace:true});
     const handlePopState=()=>{
+      const previous=navigationRef.current;
       const next=readNavigation();
+      rememberResults.current();
+      if(sessionReaderKey(previous)!==sessionReaderKey(next)){
+        rememberReading.current();
+        pendingRecentSession.current=null;
+        detailRequest.current++;
+        pageScroll.current=null;
+        if(readingLayout.getVisibility().searchVisible)readingLayout.update({searchVisible:false},{persist:false});
+        setSourceJump(null);setDetail(null);setDetailError('');
+      }
+      if(next.view==='sessions'&&(previous.view!=='sessions'||(previous.selected!=null&&next.selected==null))){
+        setResultReturn({scope:resultScopeRef.current,focus:true});
+      }
       navigationRef.current=next;
-      detailRequest.current++;
-      pageScroll.current=null;
-      if(readingLayout.getVisibility().searchVisible)readingLayout.update({searchVisible:false},{persist:false});
-      setDetailPage(1);setDetail(null);setDetailError('');
       setReaderDialog(null);
       setNavigation(next);
       setMobileNav(false);setSortOpen(false);setSyncMenuOpen(false);
     };
+    const saveOnClose=()=>rememberReading.current();
     window.addEventListener('popstate',handlePopState);
-    return()=>window.removeEventListener('popstate',handlePopState);
+    window.addEventListener('pagehide',saveOnClose);
+    return()=>{
+      window.removeEventListener('popstate',handlePopState);
+      window.removeEventListener('pagehide',saveOnClose);
+    };
   },[readingLayout]);
 
   const toggleCollapse=useCallback((id)=>{
@@ -307,18 +387,23 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       const result=await api('search_sessions',sessionParams);
       if(requestId!==sessionRequest.current)return;
       setChanged(setSessions,result.sessions||[]);setTotal(result.total??result.sessions?.length??0);setLibraryReady(true);
+      setLoadedListKey(listRequestKey);setListFailure(null);
       const current=navigationRef.current;
       if(!current.selectionExplicit){
         const nextSelected=current.selected&&result.sessions?.some(s=>String(s.id)===String(current.selected))?current.selected:result.sessions?.[0]?.id??null;
         if(nextSelected!==current.selected)navigate({selected:nextSelected},{replace:true});
       }
-      setSyncError('');
       const lastPage=Math.max(0,Math.ceil((result.total??0)/PAGE_SIZE)-1);
       if(page>lastPage)setPage(lastPage);
       return true;
-    }catch(e){if(requestId===sessionRequest.current){if(!(syncActiveRef.current&&isSyncLockError(e))){if(!silent){setSessions([]);setTotal(0);}setSyncError(e.message);}}return false;}
+    }catch(e){
+      if(requestId===sessionRequest.current&&!(syncActiveRef.current&&isSyncLockError(e))){
+        setListFailure({key:listRequestKey,message:e.message||'The library could not be read.'});
+      }
+      return false;
+    }
     finally{if(requestId===sessionRequest.current)setLoading(false);}
-  },[includeSubagents,query,developerSearchActive,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters,archiveScope,page,navigate]);
+  },[includeSubagents,query,developerSearchActive,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters,archiveScope,page,navigate,listRequestKey]);
 
   const reviewChanged=(id,action,updated)=>{
     if(action==='note') return;
@@ -341,7 +426,6 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       sessionRequest.current++;
     };
   },[loadSessions,query,developerSearchActive,reviewRevision]);
-  const detailCache=useRef(null);
   const detailForeground=useRef(null);
   const loadDetail=useCallback(async({silent=false,page=detailPage}={})=>{
     const pending=detailForeground.current;
@@ -373,6 +457,10 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       if(id===detailRequest.current){
         if(data.deleted){detailCache.current=null;setDetail(null);setDetailError('This session was removed. Choose another conversation.');}
         else if(!data.unchanged){detailCache.current={id:String(selected),page,token:data.readToken};setDetail(data);setDetailError('');}
+        if(pendingRecentSession.current===String(selected)&&String(navigationRef.current.selected)===String(selected)){
+          if(!data.deleted)rememberOpenedSession(selected,detailCache.current?.token);
+          pendingRecentSession.current=null;
+        }
       }
       return true;
     }
@@ -385,7 +473,24 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   },[selected,detailPage,view]);
   // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetching shows a loading state
   useEffect(()=>{loadDetail();},[loadDetail]);
-  useEffect(()=>{let cancelled=false;api('get_sync_status').then(data=>{if(!cancelled){if(!syncLaunchPending.current)setSync(data);setSyncStatusReady(true);}}).catch(()=>{});return()=>{cancelled=true;};},[]);
+  useEffect(()=>{
+    let active=true,retry;
+    const readStatus=async(canRetry)=>{
+      try{
+        const status=await api('get_sync_status');
+        if(!active)return;
+        if(!syncLaunchPending.current)setSync(current=>current.startedAt?current:status);
+        if(status.running)markStartupRefreshHandled();
+        setHistoryStatus('ready');
+      }catch{
+        if(!active)return;
+        if(canRetry)retry=setTimeout(()=>readStatus(false),1000);
+        else setHistoryStatus('error');
+      }
+    };
+    readStatus(true);
+    return()=>{active=false;clearTimeout(retry);};
+  },[historyStatusAttempt,markStartupRefreshHandled]);
   const [refreshQueue]=useState(()=>createLibraryRefresh());
   useLayoutEffect(()=>{refreshQueue.setWorker(async()=>{
     const results=await Promise.all([loadMeta({silent:true}),loadSessions({silent:true}),loadDetail({silent:true})]);
@@ -395,26 +500,29 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   useEffect(()=>{refreshQueue.open();return()=>refreshQueue.close();},[refreshQueue]);
   const indexedChange=useCallback(()=>refreshQueue.request(),[refreshQueue]);
   const indexing=useIndexing({ready:libraryReady&&syncStatusReady,onChanged:indexedChange});
+  const finishHistoryRefresh=useCallback(()=>{
+    setSyncSettling(true);
+    refreshQueue.request().catch(()=>{}).finally(()=>setSyncSettling(false));
+  },[refreshQueue]);
   useEffect(()=>{
     if(!sync.running)return;
     let active=true,busy=false;
     const timer=setInterval(async()=>{
-      if(busy||document.hidden)return;busy=true;
+      if(busy||document.hidden||syncLaunchPending.current)return;busy=true;
       try{
         const s=await api('get_sync_status');if(!active)return;setChanged(setSync,s);
         if(!s.running){
-          setSyncStopping(false);clearInterval(timer);refreshQueue.request().catch(()=>{});
-          if(s.errors?.length){const hosts=s.errors.filter(e=>e.startsWith('host ')).map(e=>e.slice(5).split(':')[0]),files=s.errors.length-hosts.length;setNotice([hosts.length&&`Could not reach ${hosts.join(', ')}; showing sessions from the last successful fetch.`,files&&`${files} source files could not be read.`].filter(Boolean).join(' '));}
-          else if(s.cancelled)setNotice('Sync paused safely. Run sync updates to continue.');
+          setSyncStopping(false);clearInterval(timer);finishHistoryRefresh();
         }
       }catch{/* the next poll retries */}finally{busy=false;}
     },500);
     return()=>{active=false;clearInterval(timer);};
-  },[sync.running,refreshQueue]);
+  },[sync.running,finishHistoryRefresh]);
   useEffect(()=>{if(!sortOpen)return;const h=e=>{if(sortAnchorRef.current&&!sortAnchorRef.current.contains(e.target))setSortOpen(false);};document.addEventListener('pointerdown',h);return()=>document.removeEventListener('pointerdown',h);},[sortOpen]);
 
   const refreshManagedData=async()=>{
     sessionRequest.current++;detailRequest.current++;
+    setLoadedListKey(null);setListFailure(null);setSessions([]);setTotal(0);
     setDetail(null);setDetailError('');setDetailPage(1);setPage(0);
     navigate({selected:null,selectionExplicit:false},{replace:true});
     setReportRevision(value=>value+1);
@@ -513,18 +621,21 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
 
   const startSync=useCallback(async({mode='incremental',agent=''}={})=>{
     if(sync.running||syncLaunchPending.current)return;
-    startupSyncHandled.current=true;syncLaunchPending.current=true;
+    markStartupRefreshHandled();syncLaunchPending.current=true;
     setSyncStarting(true);setSyncStopping(false);setSyncMenuOpen(false);setSyncError('');
     setSync({running:true,startedAt:new Date().toISOString(),filesDone:0,filesTotal:0,mode,family:agent||null});
-    try{const s=await api('start_sync',{agent:agent||'',mode});setSync({...s,startedAt:new Date().toISOString(),mode,family:agent||null});}
+    try{
+      const s=await api('start_sync',{agent:agent||'',mode});
+      setSync({...s,startedAt:new Date().toISOString(),mode,family:agent||null});
+      if(!s.running)finishHistoryRefresh();
+    }
     catch(e){setSync({running:false});setSyncError(e.message);}
     finally{syncLaunchPending.current=false;setSyncStarting(false);}
-  },[sync.running,setSyncError]);
+  },[sync.running,setSyncError,markStartupRefreshHandled,finishHistoryRefresh]);
 
   useEffect(()=>{
-    if(startupSyncHandled.current||!hasTauriRuntime()||!libraryReady||!syncStatusReady||view!=='sessions'||loading||settingsOpen)return;
-    if(!autoSync){startupSyncHandled.current=true;return;}
-    if(sync.running||syncStarting){startupSyncHandled.current=true;return;}
+    if(startupSyncHandled.current||!autoSync||!hasTauriRuntime()||!libraryReady||!syncStatusReady||
+      view!=='sessions'||loading||settingsOpen||sync.running||syncStarting)return;
     if(selected&&!detailError&&String(detail?.session.id)!==String(selected))return;
     // Two animation frames let the loaded library/transcript paint before scanning.
     let secondFrame;
@@ -591,9 +702,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     selectSession(sessionId);
     if(source?.sessionToken===null&&source.entryId!=null){setNotice('Refresh the results before opening this message.');return;}
     if(!source||!Number.isInteger(source.entryId)||!Number.isInteger(source.position)||source.position<0)return;
+    if(String(sessionId)===readerSession)rememberReading.current();
     pageScroll.current=null;
+    setRestorePosition(null);
     setSourceJump({sessionId,entryId:source.entryId,position:source.position,sessionToken:source.sessionToken});
-    setEntryFilter('all');setTranscriptView('log');setSearchTarget({entryId:source.entryId,sessionToken:source.sessionToken});
+    setEntryFilter('all');setTranscriptViewOverride('log');setSearchTarget({entryId:source.entryId,sessionToken:source.sessionToken});
     setCollapsedEntries(previous=>{const next=new Set(previous);next.delete(source.entryId);return next;});
     const page=Math.floor(source.position/DETAIL_PAGE_SIZE)+1;
     setDetailPage(page);
@@ -602,9 +715,12 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       else if(!matchesTranscriptToken(detail?.readToken,source.sessionToken))loadDetail();
     }
   };
-  const openDeveloperResult=result=>openSessionSource(result.sessionId,{entryId:result.entryId,position:result.position,sessionToken:result.sessionToken});
+  const openDeveloperResult=result=>{
+    setOpenedDeveloperHit({scope:developerScope,entryId:result.entryId});
+    openSessionSource(result.sessionId,{entryId:result.entryId,position:result.position,sessionToken:result.sessionToken});
+  };
   const turns=useMemo(()=>buildConversation(detail?.entries),[detail?.entries]);
-  const openTurn=id=>{setTranscriptView('conversation');requestAnimationFrame(()=>document.getElementById(`turn-${id}`)?.scrollIntoView({block:'start'}));};
+  const openTurn=id=>{showTemporaryTranscript('conversation');requestAnimationFrame(()=>document.getElementById(`turn-${id}`)?.scrollIntoView({block:'start'}));};
   // Transcript pagination derived from the backend's total/limit/offset.
   const detailTotal=detail?.total??detail?.entries?.length??0;
   const detailLimit=detail?.limit||DETAIL_PAGE_SIZE;
@@ -612,6 +728,18 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const detailSafePage=Math.min(detailTotalPages,Math.floor((detail?.offset??0)/detailLimit)+1);
   const hasSelectedDetail=Boolean(detail)&&String(detail.session.id)===String(selected);
   const isDetailLoading=detailLoading||(!hasSelectedDetail&&!detailError&&(Boolean(selected)||loading));
+  useLayoutEffect(()=>{
+    rememberReading.current=()=>{
+      if(!readerSession||!hasSelectedDetail||isDetailLoading||detailError||transcriptView!==preferredTranscriptView||!transcriptRef.current)return;
+      const position=captureReadingPosition(transcriptRef.current,detailSafePage,transcriptView,detail?.readToken);
+      if(position)readingPositions.remember(readerSession,position);
+    };
+  },[readerSession,hasSelectedDetail,isDetailLoading,detailError,detailSafePage,transcriptView,preferredTranscriptView,detail?.readToken,readingPositions]);
+  useLayoutEffect(()=>{
+    if(!restorePosition||restoredReading.current===restorePosition||!hasSelectedDetail||isDetailLoading||detailError||!transcriptRef.current)return;
+    restoredReading.current=restorePosition;
+    restoreReadingPosition(transcriptRef.current,restorePosition,detailSafePage,transcriptView,detail?.readToken);
+  },[restorePosition,hasSelectedDetail,isDetailLoading,detailError,detailSafePage,transcriptView,detail?.readToken]);
   const loadDeferredEntry=async entry=>{
     if(entryReadPending.current||!detail?.readToken)return;
     entryReadPending.current=true;
@@ -627,6 +755,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const gotoDetailPage=page=>{
     setExpandedTranscript(null);
     setEntryRead(null);
+    setRestorePosition(null);
     setSearchTarget(null);setSourceJump(null);
     if(page===detailPage){
       if(detailError)loadDetail();
@@ -661,6 +790,18 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
 
   const syncLabel=syncStarting?'Starting…':syncStopping||sync.phase==='stopping'?'Stopping…':sync.running?(sync.phase==='mirroring'?'Refreshing SSH histories…':`Syncing ${sync.filesDone||0}/${sync.filesTotal||0}`):'Sync';
   const lastSyncText=metadataState['sync/checkpoints']==='loading'?'Loading…':metadataState['sync/checkpoints']==='error'?'Unavailable':latestSync?relativeAgo(latestSync,currentTime):'Never';
+  const indexingStarting=indexing.status.phase==='starting'||(indexing.status.phase==='stopped'&&
+    indexing.status.pendingSources==null&&!indexing.error&&historyStatus!=='error');
+  const checkingHistories=sync.running||syncStarting||syncSettling||
+    (autoSync&&hasTauriRuntime()&&!window.__TAURI_INTERNALS__?.isPreview&&!startupRefreshHandled&&historyStatus!=='error')||
+    (indexing.available&&indexing.enabled&&(indexing.busy||indexingStarting||indexing.status.pendingSources>0));
+  const historyNeedsAttention=historyStatus==='error'||Boolean(syncError||sync.errors?.length||(indexing.enabled&&indexing.status.errors?.length));
+  const currentListLoaded=loadedListKey===listRequestKey;
+  const currentListError=listFailure?.key===listRequestKey?listFailure.message:'';
+  const listHasSessions=currentListLoaded&&sessions.length>0;
+  const listPending=!listHasSessions&&(loading||(!currentListLoaded&&!currentListError));
+  const retryHistoryStatus=()=>{setHistoryStatus('loading');setHistoryStatusAttempt(value=>value+1);};
+  const openHistorySettings=section=>{setSettingsTab(section);setSyncMenuOpen(false);setMobileNav(false);setSettingsOpen(true);};
   const clearAllFilters=()=>{setIncludeSubagents(false);setTimeFilter('');setModelFilters([]);setBranchFilter('');setToolFilters([]);setStarredOnly(false);setTagFilters([]);setHostFilter('');setAgentFilter('');setProjectFilter('');setArchiveScope('active');};
   const showSearchResults=()=>navigate({view:'sessions',selected:null,selectionExplicit:true});
   const narrowSessionLayout=()=>window.matchMedia?.('(max-width: 760px)')?.matches;
@@ -745,13 +886,52 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     ...tagFilters.map(tag=>({key:`tag-${tag}`,icon:<Tag size={12}/>,label:tag,clear:()=>setTagFilters(tags=>tags.filter(t=>t!==tag))})),
   ].filter(Boolean);
   const filterDefaults=!activeChips.length;
+  const searchIsScoped=Boolean(query.trim())||!filterDefaults;
+  const resultScope=searchIsScoped?(developerSearchActive?developerScope:listRequestKey):null;
+  useLayoutEffect(()=>{
+    resultScopeRef.current=resultScope;
+    rememberResults.current=()=>{
+      const list=resultsSection.current?.querySelector('[data-session-list]');
+      if(resultScope&&list?.getClientRects().length&&list.getAttribute('aria-busy')!=='true'){
+        searchNavigation.saveViewport(resultScope,{scrollTop:list.scrollTop});
+      }
+    };
+  },[resultScope,searchNavigation]);
+  const rememberResultFocus=event=>{
+    const row=event.target.closest?.('[data-search-result]');
+    if(resultScope&&row&&row.getAttribute('aria-disabled')!=='true'){
+      searchNavigation.saveViewport(resultScope,{focusKey:row.dataset.searchResult});
+    }
+  };
+  const restoreResults=useCallback(()=>{
+    if(view!=='sessions'||!resultReturn||restoredResults.current===resultReturn)return;
+    if(resultReturn.scope!==resultScope||!resultScope){
+      restoredResults.current=resultReturn;return;
+    }
+    const list=resultsSection.current?.querySelector('[data-session-list]');
+    if(!list?.getClientRects().length||list.getAttribute('aria-busy')==='true')return;
+    const saved=searchNavigation.readViewport(resultScope);
+    restoredResults.current=resultReturn;
+    if(saved)list.scrollTop=saved.scrollTop;
+    if(resultReturn.focus){
+      const target=[...list.querySelectorAll('[data-search-result]')].find(row=>
+        row.dataset.searchResult===saved?.focusKey&&row.getAttribute('aria-disabled')!=='true');
+      const retry=resultsSection.current.querySelector('.developer-search-feedback[role="alert"] button, .library-read-error button');
+      (target||retry||list).focus({preventScroll:true});
+    }
+  },[view,resultReturn,resultScope,searchNavigation]);
+  useLayoutEffect(()=>{restoreResults();},[restoreResults,selected,layoutFlags,listPending]);
   const facetAvailability={loading:metadataState.facets==='loading',error:metadataState.facets==='error',onRetry:loadMeta};
   const navCount=n=><span className="nav-count">{Number(n||0).toLocaleString()}</span>;
 
   const sessionUnavailable=()=>view!=='sessions'||!hasSelectedDetail||isDetailLoading?'Open a loaded session first.':null;
   const openTranscriptSearch=()=>{readingLayout.update({searchVisible:true},{persist:false});focusAfterRender('[aria-label="Search this session"]');};
   const closeTranscriptSearch=()=>{readingLayout.update({searchVisible:false},{persist:false});focusAfterRender('.reader-search-button');};
-  const browseSessionsFromReader=()=>{readingLayout.update({focusMode:false,listHidden:false,searchVisible:false});navigate({selected:null,selectionExplicit:true});};
+  const browseSessionsFromReader=()=>{readingLayout.update({focusMode:false,listHidden:false,searchVisible:false});navigate({selected:null,selectionExplicit:true},{focusResults:true});};
+  const backToSessionFromFiles=()=>{
+    navigate({view:'sessions'},{focusResults:true});
+    if(!resultScope)focusAfterRender('.detail-column','.main-panel');
+  };
   const keyboardContext=useMemo(()=>({mac:isMacPlatform(),view}),[view]);
   // Feature views add definitions here: the palette, shortcut dispatch and help
   // consume this same registry. Disabled predicates return a visible reason.
@@ -777,7 +957,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       {id:'view.sessions',title:'Show sessions',open:showSessions},
       {id:'view.analytics',title:'Show analytics',open:()=>setView('analytics')},
     ]),
-    ...createLiveCommands({openLive:()=>{setView('live');focusAfterRender('.live-title-row h1','.main-panel');},openFiles:onOpenFiles||(()=>{setView('projects');focusAfterRender('.main-panel');}),observer:indexingObserver??indexing}),
+    ...createLiveCommands({openLive:()=>{setView('live');focusAfterRender('.live-title-row h1','.main-panel');},openFiles:onOpenFiles||(()=>openWorkspaceFiles(null)),observer:indexingObserver??indexing}),
     {id:'settings.open',title:'Open settings',shortcuts:['Mod+,'],run:()=>setSettingsOpen(true)},
     {id:'focus.sidebar',title:'Focus sidebar',run:()=>{readingLayout.update({focusMode:false});setSidebarHidden(false);setMobileNav(true);focusAfterRender('.nav-primary button');}},
     {id:'focus.sessions',title:'Focus session list',shortcuts:['Mod+Shift+l'],allowInInput:true,run:()=>{readingLayout.update({focusMode:false,listHidden:false});setView('sessions');focusAfterRender('[data-session-list] [aria-current="true"]','[data-session-list] [data-session-navigation]','.session-list .session-card','.session-list');}},
@@ -861,7 +1041,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
         <button className={`nav-item ${view==='live'?'nav-active':''}`} aria-current={view==='live'?'page':undefined} onClick={()=>setView('live')}><RefreshCw size={16}/><span>Live</span></button>
         <button className={`nav-item ${view==='analytics'?'nav-active':''}`} aria-current={view==='analytics'?'page':undefined} onClick={()=>setView('analytics')}><TrendingUp size={16}/><span>Analytics</span></button>
         <button type="button" className="nav-item" onClick={()=>setMessageBookmarks({})}><Bookmark size={16}/><span>Message bookmarks</span></button>
-        <button className={`nav-item ${view==='projects'?'nav-active':''}`} aria-current={view==='projects'?'page':undefined} onClick={()=>{setView('projects');setMobileNav(false);}}><FileCode2 size={16}/><span>Files and Git</span></button>
+        <button className={`nav-item ${view==='projects'?'nav-active':''}`} aria-current={view==='projects'?'page':undefined} onClick={()=>openWorkspaceFiles(null)}><FileCode2 size={16}/><span>Files and Git</span></button>
       </nav>
       <div className="sidebar-scroll">
         <section className="nav-section">
@@ -890,6 +1070,9 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
             />}
           </div>
           {sync.running&&<div className="sync-progress"><span style={{width:`${sync.filesTotal?Math.min(100,sync.filesDone/sync.filesTotal*100):4}%`}}/></div>}
+          <HistoryRefreshFeedback statusUnavailable={historyStatus==='error'} error={syncError} errors={sync.running?[]:sync.errors||[]}
+            cancelled={!sync.running&&(sync.cancelled||sync.phase==='cancelled')} indexing={indexing} onRetryStatus={retryHistoryStatus}
+            onReviewSources={()=>openHistorySettings('history')} onManageHosts={()=>openHistorySettings('remotes')} onDismiss={()=>setSyncError('')}/>
         </div>
         <SettingsButton onClick={section=>{if(section)setSettingsTab(section);setSyncMenuOpen(false);setSettingsOpen(true);}}/>
       </div>
@@ -900,7 +1083,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       {sidebarHidden&&<button type="button" className="sidebar-reopen text-button" onClick={()=>{setSidebarHidden(false);setMobileNav(true);}} aria-label="Show navigation"><Menu size={16}/>Show navigation</button>}
       {view === 'live' ? <Suspense fallback={<div className="detail-loading" role="status">Opening live activity…</div>}><LiveView focusOnMount agents={agents} projects={projects} observer={indexingObserver??indexing}
         onSelectSession={openSessionSource} onOpenNav={()=>{setSidebarHidden(false);setMobileNav(true);}}/></Suspense> : view === 'projects' ? (
-        <Suspense fallback={<div className="detail-loading" role="status">Opening file evidence…</div>}><ProjectsView onSelectSession={openSessionSource} onOpenNav={()=>{setSidebarHidden(false);setMobileNav(true);}} refreshKey={reportRevision}/></Suspense>
+        <Suspense fallback={<div className="detail-loading" role="status">Opening file evidence…</div>}>
+          <ProjectsView workspaceId={navigation.workspaceId} onSelectSession={openSessionSource} onOpenNav={()=>{setSidebarHidden(false);setMobileNav(true);}}
+            onBackToSession={navigation.workspaceId!=null&&selected!=null?backToSessionFromFiles:undefined}
+            refreshKey={reportRevision}/>
+        </Suspense>
       ) : view === 'analytics' ? (
         <Suspense fallback={<div className="detail-loading" role="status"><LoaderCircle className="spin" size={18}/>Opening analytics…</div>}><AnalyticsView
           agents={agents}
@@ -940,31 +1127,38 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
             <button type="button" className="text-button" onClick={clearAllFilters}>Clear all</button>
           </div>}
           {notice&&<div className="notice" role="status"><Check size={15}/><span>{notice}</span><button onClick={()=>setNotice('')} aria-label="Dismiss"><X size={14}/></button></div>}
-          {syncError&&<div className="error-strip" role="alert"><CircleHelp size={15}/><span>{syncError}</span><button onClick={()=>setSyncError('')} aria-label="Dismiss"><X size={14}/></button></div>}
           <div className="metadata-indicators">{metadataStatus('facets','Loading filters…')}</div>
 
           <div className="browser-grid">
-            <section className="session-column" aria-label="Sessions">
-              {developerSearchActive?<DeveloperSearch key={`${savedSearchRun}:${reviewRevision}`} query={workLink?'':query} filters={developerFilters} mode={workLink?'sessions':developerResultMode} onModeChange={setDeveloperResultMode}
-                selected={selected} onOpen={openDeveloperResult} onQuickLook={setQuickLookId} onToggleStar={toggleSessionStar} starPending={starPending} refreshKey={`${reportRevision}:${searchRevision}`}/>:<>
+            <section ref={resultsSection} className="session-column" aria-label="Sessions" onFocusCapture={rememberResultFocus} onClickCapture={rememberResultFocus}>
+              {developerSearchActive?<DeveloperSearch key={`${savedSearchRun}:${reviewRevision}`} scopeKey={developerScope} searchNavigation={searchNavigation} onResultsReady={restoreResults}
+                query={workLink?'':query} filters={developerFilters} mode={developerMode} onModeChange={setDeveloperResultMode}
+                selected={selected} selectedEntryId={openedDeveloperHit?.scope===developerScope?openedDeveloperHit.entryId:null}
+                onOpen={openDeveloperResult} onQuickLook={setQuickLookId} onToggleStar={toggleSessionStar} starPending={starPending} refreshKey={`${reportRevision}:${searchRevision}`}/>:<>
               <div className="list-head">
-                <span className="list-count">{loading&&!sessions.length?'Loading…':`${total.toLocaleString()} ${query?'results':total===1?'session':'sessions'}`}</span>
+                <span className="list-count">{currentListLoaded?`${total.toLocaleString()} ${query?'results':total===1?'session':'sessions'}`:currentListError?'Sessions unavailable':'Loading...'}</span>
                 <div className="sort-anchor" ref={sortAnchorRef}><button className="text-button" onClick={()=>setSortOpen(!sortOpen)} aria-expanded={sortOpen} aria-label="Sort sessions">{{recent:'Most recent',oldest:'Oldest',longest:'Longest',messages:'Most messages'}[sortOrder]}<ChevronDown size={13}/></button>{sortOpen&&<div className="sort-menu">{[{value:'recent',label:'Most recent'},{value:'oldest',label:'Oldest'},{value:'longest',label:'Longest'},{value:'messages',label:'Most messages'}].map(opt=><button key={opt.value} className={`sort-menu-item ${sortOrder===opt.value?'sort-menu-active':''}`} onClick={()=>{setSortOrder(opt.value);setSortOpen(false);}}><span>{opt.label}</span>{sortOrder===opt.value&&<Check size={13}/>}</button>)}</div>}</div>
                 <button type="button" className="icon-button" title="Export sessions" aria-label="Export sessions" onClick={()=>setExportOpen(true)}><Download size={15}/></button>
               </div>
               {workLink&&<p className="developer-search-hint">Showing sessions linked to this PR or issue.</p>}
-              <div className="session-list" data-session-list tabIndex={0} role="region" aria-label="Session list">
-                {loading&&<div className="session-loading" role="status" aria-live="polite">{[0,1,2,3].map(item=><div className="session-skeleton" key={item}><span className="skeleton-line skeleton-agent"/><span className="skeleton-line skeleton-title"/><span className="skeleton-line skeleton-meta"/></div>)}</div>}
+              <div className="session-list" data-session-list tabIndex={0} role="region" aria-label="Session list" aria-busy={listPending}>
+                {currentListError&&<LibraryReadFailure error={currentListError} hasSessions={listHasSessions}
+                  retry={()=>loadSessions()} loading={loading}/>}
+                {listPending&&!currentListError&&<div className="session-loading" role="status" aria-live="polite" aria-label="Loading sessions">{[0,1,2,3].map(item=><div className="session-skeleton" key={item}><span className="skeleton-line skeleton-agent"/><span className="skeleton-line skeleton-title"/><span className="skeleton-line skeleton-meta"/></div>)}</div>}
                 {/* eslint-disable-next-line react-hooks/refs -- selectSession reads navigation state only when the button is clicked. */}
-                {!loading&&groups.map(g=><div className="date-group" key={g.label}><div className="date-label">{g.label}</div>{g.items.map(s=><div key={s.id} className="session-card-wrap"><button type="button" data-session-navigation data-session-id={s.id} className={`session-card ${String(selected)===String(s.id)?'session-selected':''}`} aria-current={String(selected)===String(s.id)?'true':undefined} onClick={()=>selectSession(s.id)}>
+                {listHasSessions&&groups.map(g=><div className="date-group" key={g.label}><div className="date-label">{g.label}</div>{g.items.map(s=><div key={s.id} className="session-card-wrap"><button type="button" data-session-navigation data-session-id={s.id} data-search-result={`${s.id}:session`} className={`session-card ${String(selected)===String(s.id)?'session-selected':''}`} aria-current={String(selected)===String(s.id)?'true':undefined} onClick={()=>selectSession(s.id)}>
                   <div className="card-top"><span className={`agent-dot ${agentColors[s.agent]||'gray'}`}/><span className="card-agent">{s.product||familyLabel(s.agent)}</span>{Boolean(s.is_subagent)&&<span className="host-chip">Subagent</span>}{s.host&&<span className="host-chip" title={`Recorded on ${s.host}`}><Server size={10}/>{s.host}</span>}<span className="card-time">{parseDate(s.last_event_at||s.started_at)?.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})||'—'}</span></div>
                   <strong className="session-title">{s.title||'Untitled session'}</strong>
                   {Boolean(s.archived)&&<span className="host-chip">Archived</span>}
                   <div className="card-meta"><span title={s.project||s.cwd}><Folder size={12}/>{shortPath(s.project||s.cwd)}</span>{s.branch&&<span><GitBranch size={12}/>{s.branch}</span>}{s.tags?.map(tag=><span className="tag-chip" key={tag}>{tag}</span>)}</div>
                 </button><QuickLookButton title={s.title} onClick={()=>setQuickLookId(s.id)}/><button type="button" className={`card-star ${s.starred?'is-starred':''}`} aria-label={`${s.starred?'Unstar':'Star'} ${s.title||'session'}`} aria-pressed={Boolean(s.starred)} title={s.starred?'Unstar':'Star'} disabled={starPending.has(s.id)} onClick={e=>{e.stopPropagation();toggleSessionStar(s);}}><Star size={14} fill={s.starred?'currentColor':'none'}/></button></div>)}</div>)}
-                {!loading&&!sessions.length&&<div className="empty-list"><div className="empty-orb"><MessageSquareText size={20}/></div><strong>{query||!filterDefaults?'No matching sessions':'Your library is empty'}</strong><p>{query||!filterDefaults?'Try another search or clear a filter.':'Refresh histories to import sessions from this computer and your SSH hosts.'}</p>{!filterDefaults?<button className="btn" onClick={clearAllFilters}>Clear filters</button>:!query&&<button className="btn primary" disabled={sync.running||syncStarting} onClick={()=>startSync()}><RefreshCw size={14}/>Refresh histories</button>}</div>}
+                {currentListLoaded&&!listHasSessions&&!listPending&&!currentListError&&
+                  <EmptyLibrary filtered={Boolean(query)||!filterDefaults} canClear={!filterDefaults} checking={checkingHistories}
+                    attention={historyNeedsAttention} statusUnavailable={historyStatus==='error'} onRetryStatus={retryHistoryStatus}
+                    onClear={clearAllFilters} onRefresh={()=>startSync()}
+                    onReviewSources={()=>openHistorySettings('history')} onAddHost={()=>openHistorySettings('remotes')}/>}
               </div>
-              {total>PAGE_SIZE&&<div className="list-footer"><span>{`${(page*PAGE_SIZE)+1}–${(page*PAGE_SIZE)+sessions.length} of ${total.toLocaleString()}`}</span><div className="pagination-controls"><button aria-label="Previous page" disabled={page===0||loading} onClick={()=>setPage(current=>Math.max(0,current-1))}><ChevronLeft size={14}/></button><button aria-label="Next page" disabled={(page+1)*PAGE_SIZE>=total||loading} onClick={()=>setPage(current=>current+1)}><ChevronRight size={14}/></button></div></div>}
+              {currentListLoaded&&total>PAGE_SIZE&&<div className="list-footer"><span>{`${(page*PAGE_SIZE)+1}–${(page*PAGE_SIZE)+sessions.length} of ${total.toLocaleString()}`}</span><div className="pagination-controls"><button aria-label="Previous page" disabled={page===0||loading} onClick={()=>setPage(current=>Math.max(0,current-1))}><ChevronLeft size={14}/></button><button aria-label="Next page" disabled={(page+1)*PAGE_SIZE>=total||loading} onClick={()=>setPage(current=>current+1)}><ChevronRight size={14}/></button></div></div>}
               </>}
             </section>
 
@@ -996,6 +1190,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                       actions={[
                         {label:'Session details',Icon:StickyNote,run:()=>setReaderDialog('details')},
                         {label:'Catch up',Icon:BookOpen,run:()=>setReaderDialog('catch-up')},
+                        ...(Number.isSafeInteger(detail.session.workspace_id)&&detail.session.workspace_id>0?
+                          [{label:'Files and Git for this workspace',Icon:FileCode2,run:()=>openWorkspaceFiles(detail.session.workspace_id)}]:[]),
                         {label:'Open in VS Code',Icon:Code2,run:openInEditor,title:detail.session.host?`Open the workspace on ${detail.session.host} with VS Code Remote-SSH`:undefined},
                         {label:'Export this session',Icon:Download,run:()=>{setExportScope('session');setExportOpen(true);}},
                         ...(optionalFeatures.continuationEnabled?[{label:'Continue in...',Icon:ArrowRight,run:()=>startContinuation()}]:[]),
@@ -1005,7 +1201,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                 {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
                 <div className="transcript-toolbar" role="group" aria-label="Transcript controls">
                   <div className="segmented" role="tablist" aria-label="Transcript view">
-                    {[['conversation','Conversation',<MessageSquareText size={12} key="c"/>],['prompts','Prompts',<User size={12} key="p"/>],['log','Full log',<Layers3 size={12} key="l"/>]].map(([key,label,icon])=><button key={key} role="tab" aria-selected={transcriptView===key} className={`transcript-toggle ${transcriptView===key?'active':''}`} onClick={()=>setTranscriptView(key)}>{icon}{label}{key==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}</button>)}
+                    {[['conversation','Conversation',<MessageSquareText size={12} key="c"/>],['prompts','Prompts',<User size={12} key="p"/>],['log','Full log',<Layers3 size={12} key="l"/>]].map(([key,label,icon])=><button key={key} role="tab" aria-selected={transcriptView===key} className={`transcript-toggle ${transcriptView===key?'active':''}`} onClick={()=>chooseTranscriptView(key)}>{icon}{label}{key==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}</button>)}
                   </div>
                   {transcriptView==='conversation'&&<button type="button" className="text-button catch-up-button" aria-haspopup="dialog" onClick={()=>setReaderDialog('catch-up')}><BookOpen size={14}/>Catch up</button>}
                   {transcriptView==='log'&&<div className="transcript-filters segmented" role="group" aria-label="Filter transcript entries">
@@ -1018,7 +1214,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                   {isDetailLoading?<div className="transcript-empty" role="status"><LoaderCircle className="spin" size={18}/><strong>Loading transcript page…</strong></div>
                   :detailError?<div className="transcript-empty" role="alert"><strong>{detailError}</strong><button type="button" className="btn" onClick={()=>loadDetail()}>Retry</button></div>
                   :<>
-                  {transcriptView!=='log'&&detail.entries.some(entry=>entry.deferred)&&<div className="event-note">Some entries need to be opened individually. <button type="button" className="text-button" onClick={()=>{setEntryFilter('all');setTranscriptView('log');}}>Open full log</button></div>}
+                  {transcriptView!=='log'&&detail.entries.some(entry=>entry.deferred)&&<div className="event-note">Some entries need to be opened individually. <button type="button" className="text-button" onClick={()=>{setEntryFilter('all');showTemporaryTranscript('log');}}>Open full log</button></div>}
                   {transcriptView==='conversation'&&(turns.length?<Conversation turns={turns} agentName={detail.session.product||familyLabel(detail.session.agent)} agentColor={agentColors[detail.session.agent]||'gray'} onBookmark={bookmarkEntry}/>:<div className="transcript-empty"><div className="empty-orb"><MessageSquareText size={20}/></div><strong>No conversation on this page</strong><span>Open the full log to see this page&apos;s events.</span></div>)}
                   {transcriptView==='prompts'&&(turns.some(t=>t.prompt)?<PromptIndex turns={turns} onOpen={openTurn}/>:<div className="transcript-empty"><div className="empty-orb"><User size={20}/></div><strong>No prompts on this page</strong><span>The agent continued without a new prompt here.</span></div>)}
                   {transcriptView==='log'&&detailEntries.map(e=>{
@@ -1029,7 +1225,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                     // Agents log tool results under the user role; show them as tool output.
                     const toolOnly=!textParts.length&&hasToolActivity(e);
                     const kind=role==='tool'||toolOnly?'tool':isUser?'user':isAssistant?'assistant':'system';
-                    return <article id={`entry-${e.id}`} className={`transcript-entry ${kind}-entry ${e.id===searchEntry?'search-target':''}`} key={e.id}>
+                    return <article id={`entry-${e.id}`} data-reading-entry={e.id} className={`transcript-entry ${kind}-entry ${e.id===searchEntry?'search-target':''}`} key={e.id}>
                       <div className="message-head">
                         <button type="button" className="message-expander" onClick={()=>toggleCollapse(e.id)} aria-expanded={!isCollapsed} title={isCollapsed?'Expand':'Collapse'}>
                         <span className="message-avatar">{kind==='user'?<User size={13}/>:kind==='assistant'?<Bot size={13}/>:<Terminal size={12}/>}</span>
@@ -1067,7 +1263,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       )}
     </main>
     {exportOpen&&<TranscriptExportDialog dialogRef={exportDialogRef} scope={exportScope} format={exportFormat} busy={exportBusy} stopping={exportStopping} stopped={exportStopped} progress={exportProgress}
-      developerSearch={developerSearchActive} total={total} session={!isDetailLoading?detail?.session:null} includeStats={includeStats} includeTools={includeExportTools} includeRaw={includeRawExport} error={exportError}
+      developerSearch={developerSearchActive} total={currentListLoaded&&!currentListError?total:null} session={!isDetailLoading?detail?.session:null} includeStats={includeStats} includeTools={includeExportTools} includeRaw={includeRawExport} error={exportError}
       onScope={scope=>{setExportScope(scope);setExportError('');}} onFormat={changeExportFormat} onTools={setIncludeExportTools} onRaw={setIncludeRawExport}
       onStats={value=>{setIncludeStats(value);try{localStorage.setItem(storageKey('export-stats'),String(value));}catch{setExportError('Could not save the export preference.');}}}
       onSave={runExport} onStop={stopExport} onClose={closeTranscriptExport}/>}

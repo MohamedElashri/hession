@@ -24,7 +24,8 @@ function useRead(command, args, refreshKey = 0) {
       .catch(error => { if (active) setResult({ key, error: error.message }); });
     return () => { active = false; };
   }, [key]);
-  return { data: result?.key === key ? result.data : null, error: result?.key === key ? result.error : null,
+  return { data: result?.key === key ? result.data : null, lastData: result?.data,
+    error: result?.key === key ? result.error : null,
     loading: result?.key !== key, retry: () => setRetry(value => value + 1) };
 }
 
@@ -131,12 +132,16 @@ function GitContext({ project, refreshKey, onSelectSession }) {
     </div>
   </section>;
 }
-function ProjectDetails({ project, refreshKey, onSelectSession }) {
+function ProjectDetails({ workspaceId, catalogProject, refreshKey, onSelectSession }) {
   const [filename, setFilename] = useState('');
   const [offset, setOffset] = useState(0);
   const [selectedPath, setSelectedPath] = useState(null);
-  const files = useRead('project_files', { workspaceId: project.workspace_id, page: { limit: PAGE_SIZE, offset }, filenameFilter: filename || null }, refreshKey);
+  const files = useRead('project_files', { workspaceId, page: { limit: PAGE_SIZE, offset }, filenameFilter: filename || null }, refreshKey);
   const rows = files.data?.files || [];
+  // The files response already includes an exact workspace lookup. Keep its header
+  // through paging and filter requests. This component is keyed by workspace ID.
+  const project = files.lastData?.project || catalogProject;
+  if (!project) return <div className="project-detail"><ReadState read={files} empty/></div>;
   return <div className="project-detail">
     <header className="project-heading"><span className="project-eyebrow">Recorded workspace</span><h1>{project.display_name || project.recorded_path}</h1><code>{project.recorded_path}</code>
       <p>{project.session_count} sessions · {project.host ? `SSH host ${project.host}` : `${project.local_session_count} local, ${project.synced_session_count} synced`}{project.ambiguous_host && ' · ambiguous host evidence'}</p><ProjectExportButton project={project}/></header>
@@ -155,21 +160,36 @@ function ProjectDetails({ project, refreshKey, onSelectSession }) {
   </div>;
 }
 
-export default function ProjectsView({ onSelectSession, onOpenNav, refreshKey = 0 }) {
+function ProjectBrowser({ onSelectSession, refreshKey }) {
   const [offset, setOffset] = useState(0);
   const [selectedId, setSelectedId] = useState(null);
   const [projectFilter, setProjectFilter] = useState('');
-  const [refresh, setRefresh] = useState(0);
-  const readRefresh = JSON.stringify([refreshKey, refresh]);
-  const catalog = useRead('project_catalog', { page: { limit: PAGE_SIZE, offset }, projectFilter: projectFilter || null }, readRefresh);
+  const catalog = useRead('project_catalog', { page: { limit: PAGE_SIZE, offset }, projectFilter: projectFilter || null }, refreshKey);
   const projects = catalog.data?.projects || [];
   const selected = projects.find(project => project.workspace_id === selectedId) || projects[0];
-  return <div className="projects-view">
-    <header className="projects-toolbar"><button className="icon-button mobile-menu" type="button" aria-label="Open navigation" onClick={onOpenNav}><Menu size={18}/></button><h1>Files and Git</h1><button type="button" onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14}/>Refresh recorded history</button></header>
-    <div className="project-browser"><aside className="project-picker" aria-label="Recorded workspaces"><h2><Folder size={16}/>Workspaces</h2>
+  return <div className="project-browser"><aside className="project-picker" aria-label="Recorded workspaces"><h2><Folder size={16}/>Workspaces</h2>
       <label className="project-search"><Search size={14}/><input type="search" aria-label="Filter recorded workspaces" value={projectFilter} onChange={event => { setProjectFilter(event.target.value); setOffset(0); setSelectedId(null); }} placeholder="Find a workspace"/></label>
       <ReadState read={catalog} empty={!projects.length}><ul>{projects.map(project => <li key={project.workspace_id}><button type="button" aria-pressed={selected?.workspace_id === project.workspace_id} onClick={() => setSelectedId(project.workspace_id)}><strong>{project.display_name || project.recorded_path}</strong><span>{project.recorded_path}</span>{project.host && <span>SSH · {project.host}</span>}</button></li>)}</ul></ReadState>
       <Pages label="workspace pages" offset={offset} hasMore={catalog.data?.has_more} nextOffset={catalog.data?.next_offset} onChange={value => { setOffset(value); setSelectedId(null); }} busy={catalog.loading}/>
-    </aside>{selected ? <ProjectDetails key={selected.workspace_id} project={selected} refreshKey={readRefresh} onSelectSession={onSelectSession}/> : <div className="project-empty">Select a recorded workspace to explore its file evidence.</div>}</div>
+    </aside>{selected ? <ProjectDetails key={selected.workspace_id} workspaceId={selected.workspace_id} catalogProject={selected} refreshKey={refreshKey} onSelectSession={onSelectSession}/> : <div className="project-empty">Select a recorded workspace to explore its file evidence.</div>}</div>;
+}
+
+export default function ProjectsView({ workspaceId, onBackToSession, onSelectSession, onOpenNav, refreshKey = 0 }) {
+  const [refresh, setRefresh] = useState(0);
+  const readRefresh = JSON.stringify([refreshKey, refresh]);
+  const heading = useRef(null);
+  useEffect(() => { if (workspaceId != null) heading.current?.focus(); }, [workspaceId]);
+  return <div className="projects-view">
+    <header className="projects-toolbar">
+      <button className="icon-button mobile-menu" type="button" aria-label="Open navigation" onClick={onOpenNav}><Menu size={18}/></button>
+      {onBackToSession && <button type="button" onClick={onBackToSession}><ArrowLeft size={14}/>Back to session</button>}
+      <h1 ref={heading} tabIndex={-1}>Files and Git</h1>
+      <button type="button" onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14}/>Refresh recorded history</button>
+    </header>
+    {workspaceId == null
+      ? <ProjectBrowser onSelectSession={onSelectSession} refreshKey={readRefresh}/>
+      : <div className="project-browser project-browser-scoped">
+        <ProjectDetails key={workspaceId} workspaceId={workspaceId} refreshKey={readRefresh} onSelectSession={onSelectSession}/>
+      </div>}
   </div>;
 }

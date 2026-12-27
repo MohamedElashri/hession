@@ -1,8 +1,8 @@
 use hession_core::{
     db,
     search::{
-        self, query, SearchError, SearchFilters, SearchMode, SearchRequest, SearchScope,
-        SearchVisibility,
+        self, query, SearchError, SearchExcerptSource, SearchFilters, SearchMode, SearchRequest,
+        SearchScope, SearchVisibility,
     },
     service::Library,
 };
@@ -785,6 +785,64 @@ fn results_preserve_annotations_and_report_row_positions_when_ordinals_have_gaps
     assert_eq!(result.position, Some(1));
     assert!(result.starred);
     assert_eq!(result.tags, vec!["review"]);
+}
+
+#[test]
+fn message_excerpts_identify_the_matching_part_instead_of_guessing_from_entry_role() {
+    let mut c = fixture();
+    c.execute_batch(
+        "INSERT INTO entry(id,session_id,ordinal,kind,role,search_text) VALUES
+          (13,1,2,'message','user','probe user'),
+          (14,1,3,'message','assistant','probe assistant'),
+          (15,1,4,'message','user','Other text' || char(10) || 'probe tool result'),
+          (16,1,5,'reasoning','assistant','probe reasoning'),
+          (17,1,6,'message','assistant','probe only in the index');
+         INSERT INTO content_part(entry_id,ordinal,kind,text) VALUES
+          (13,0,'text','probe user'),
+          (14,0,'text','probe assistant'),
+          (15,0,'text','Other text'),(15,1,'tool_result','probe tool result'),
+          (16,0,'text','probe reasoning'),
+          (17,0,'text','probe in a different unindexed string');",
+    )
+    .unwrap();
+    let mut r = SearchRequest {
+        mode: SearchMode::Messages,
+        ..request("probe")
+    };
+    let scope = SearchScope::workspaces([1]).unwrap();
+    let page = search::search(&mut c, &r, &scope).unwrap();
+    assert_eq!(page.results.len(), 5);
+    for (id, excerpt, expected_source) in [
+        (13, "probe user", Some(SearchExcerptSource::User)),
+        (14, "probe assistant", Some(SearchExcerptSource::Agent)),
+        (
+            15,
+            "probe tool result",
+            Some(SearchExcerptSource::ToolOutput),
+        ),
+        (16, "probe reasoning", None),
+        (17, "probe only in the index", None),
+    ] {
+        let result = page
+            .results
+            .iter()
+            .find(|hit| hit.entry_id == Some(id))
+            .unwrap();
+        assert_eq!(result.excerpt.as_deref(), Some(excerpt));
+        assert_eq!(result.excerpt_source, expected_source);
+        assert_eq!(result.highlights[0].start, 0);
+    }
+
+    r.visibility = SearchVisibility::Conversation;
+    let page = search::search(&mut c, &r, &scope).unwrap();
+    assert!(!page
+        .results
+        .iter()
+        .any(|hit| [Some(15), Some(16)].contains(&hit.entry_id)));
+    assert!(page.results.iter().all(|hit| matches!(
+        hit.excerpt_source,
+        Some(SearchExcerptSource::User | SearchExcerptSource::Agent)
+    )));
 }
 
 #[test]

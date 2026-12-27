@@ -1,9 +1,10 @@
-//! Bounded desktop reads for Quick Look and same-branch navigation.
+//! Bounded desktop reads for session navigation.
 
 use std::time::{Duration, Instant};
 
 use hession_core::{db, search::VISIBLE_CONVERSATION_KINDS, session_changes, sql::query_all};
 use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::State;
 
@@ -14,6 +15,56 @@ const PREVIEW_PARTS: usize = 16;
 // Support Unicode spacing in prompts as well as common ASCII whitespace.
 const PREVIEW_BLANKS: &str = "\t\n\x0b\x0c\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
 const BRANCH_LIMIT: usize = 12;
+const RECENT_SESSION_LIMIT: usize = 12;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedSessionId {
+    id: i64,
+    library_identity: String,
+    nonce: String,
+}
+
+fn recently_opened(conn: &Connection, sessions: &[OpenedSessionId]) -> Result<Value, String> {
+    if sessions.len() > RECENT_SESSION_LIMIT
+        || sessions.iter().any(|session| {
+            session.id <= 0 || session.library_identity.len() > 128 || session.nonce.len() != 32
+        })
+    {
+        return Err("Invalid recently opened session list".into());
+    }
+    let request = serde_json::to_string(sessions).map_err(|error| error.to_string())?;
+    let sessions = query_all(
+        conn,
+        "SELECT s.id,substr(s.title,1,320) AS title,substr(s.cwd,1,512) AS cwd,
+            substr(w.path,1,512) AS project
+         FROM json_each(?1) wanted
+         JOIN library_revision library ON library.id=1
+            AND library.identity=json_extract(wanted.value,'$.libraryIdentity')
+         JOIN session s ON s.id=json_extract(wanted.value,'$.id')
+         JOIN index_read_revision r ON r.session_id=s.id AND r.nonce=json_extract(wanted.value,'$.nonce')
+         LEFT JOIN session_review review ON review.session_id=s.id
+         LEFT JOIN workspace w ON w.id=s.workspace_id
+         WHERE s.is_subagent=0 AND COALESCE(review.archived,0)=0
+         GROUP BY s.id ORDER BY MIN(wanted.key)",
+        &[SqlValue::Text(request)],
+    )?;
+    Ok(json!({ "sessions": sessions }))
+}
+
+#[tauri::command]
+pub async fn get_recently_opened_sessions(
+    state: State<'_, AppState>,
+    sessions: Vec<OpenedSessionId>,
+) -> Result<Value, String> {
+    let path = db_path_of(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = db::open_read_only(&path).map_err(|error| error.to_string())?;
+        recently_opened(&conn, &sessions)
+    })
+    .await
+    .map_err(|error| format!("Could not read recently opened sessions: {error}"))?
+}
 
 async fn read_session<F>(state: State<'_, AppState>, id: String, read: F) -> Result<Value, String>
 where
@@ -253,6 +304,60 @@ mod tests {
         )
         .unwrap();
         (directory, conn)
+    }
+
+    #[test]
+    fn recently_opened_resolves_current_rows_in_open_order_and_skips_stale_or_hidden_ids() {
+        let (_directory, conn) = fixture();
+        conn.execute_batch(
+            "INSERT INTO session(id,agent_id,source_uri,title,host,is_subagent) VALUES
+               (2,1,'fixture:2','Recently opened','test-host',0),
+               (3,1,'fixture:3','Archived',NULL,0),
+               (4,1,'fixture:4','Hidden',NULL,1),
+               (5,1,'fixture:5','Other library',NULL,0);
+             INSERT INTO session_review(session_id,archived) VALUES (3,1);",
+        )
+        .unwrap();
+        let identity = hession_core::library_revision::current(&conn)
+            .unwrap()
+            .identity;
+        let saved = |id| OpenedSessionId {
+            id,
+            library_identity: identity.clone(),
+            nonce: conn
+                .query_row(
+                    "SELECT nonce FROM index_read_revision WHERE session_id=?",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap(),
+        };
+        let ids = [
+            saved(2),
+            saved(3),
+            saved(1),
+            saved(4),
+            OpenedSessionId {
+                library_identity: "old-library".into(),
+                ..saved(5)
+            },
+        ];
+        conn.execute("UPDATE session SET title='New title' WHERE id=2", [])
+            .unwrap();
+        let current = recently_opened(&conn, &ids).unwrap();
+        assert_eq!(current["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(current["sessions"][0]["id"], 2);
+        assert_eq!(current["sessions"][0]["title"], "New title");
+        assert_eq!(current["sessions"][1]["id"], 1);
+        conn.execute_batch(
+            "DELETE FROM session WHERE id=1;
+             INSERT INTO session(id,agent_id,source_uri) VALUES(1,1,'fixture:replacement');",
+        )
+        .unwrap();
+        let after_reuse = recently_opened(&conn, &ids).unwrap();
+        assert_eq!(after_reuse["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(after_reuse["sessions"][0]["id"], 2);
+        assert!(recently_opened(&conn, &vec![saved(2); RECENT_SESSION_LIMIT + 1]).is_err());
     }
 
     #[test]

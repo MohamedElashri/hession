@@ -200,6 +200,7 @@ pub fn run() {
             commands::search_sessions,
             developer_search::developer_search,
             commands::search_session_entries,
+            session_navigation::get_recently_opened_sessions,
             session_navigation::get_session_quick_look,
             session_navigation::get_branch_sessions,
             commands::get_session,

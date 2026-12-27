@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { api } from '../api.js';
 import { shortcutLabel } from '../commands.js';
+import { readRecentlyOpenedSessions } from '../recent-sessions.js';
 import { savedSearchSummary } from '../saved-searches.js';
 import useModalDialog from './useModalDialog.js';
 import { trapDialogFocus } from './dialog-focus.js';
@@ -26,20 +27,40 @@ export default function CommandPalette({ registry, context, projects, savedSearc
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const [result, setResult] = useState(null);
+  const [openedSessions] = useState(readRecentlyOpenedSessions);
+  const trimmedQuery = query.trim();
+  const showOpenedSessions = !trimmedQuery && openedSessions.length > 0;
   useEffect(() => { input.current?.focus(); }, []);
   useEffect(() => {
     let active = true;
-    const timer = setTimeout(() => {
-      api('search_sessions', { q: query.trim(), limit: String(LIMIT), offset: '0', sort: 'recent' })
-        .then(value => { if (active) setResult({ query, sessions: readSessions(value) }); })
-        .catch(error => { if (active) setResult({ query, error: error?.message || 'Session search failed.' }); });
-    }, 180);
+    const load = async () => {
+      try {
+        if (showOpenedSessions) {
+          const value = await api('get_recently_opened_sessions', { sessions: openedSessions }).catch(() => null);
+          if (!active) return;
+          const sessions = value ? readSessions(value) : [];
+          if (sessions.length) {
+            setResult({ query, sessions, opened: true });
+            return;
+          }
+        }
+        const value = await api('search_sessions', { q: trimmedQuery, limit: String(LIMIT), offset: '0', sort: 'recent' });
+        if (active) setResult({ query, sessions: readSessions(value) });
+      } catch (error) {
+        if (active) setResult({ query, error: error?.message || 'Session search failed.' });
+      }
+    };
+    const timer = setTimeout(load, showOpenedSessions ? 0 : 180);
     return () => { active = false; clearTimeout(timer); };
-  }, [query]);
-  const needle = query.trim().toLowerCase();
+  }, [query, trimmedQuery, showOpenedSessions, openedSessions]);
+  const needle = trimmedQuery.toLowerCase();
   const commands = registry.commands.filter(command => !command.hidden && command.title.toLowerCase().includes(needle)).slice(0, 30);
   const current = result?.query === query ? result : null;
-  const items = [
+  const waitingForOpened = showOpenedSessions && !current;
+  const sessionItems = (current?.sessions || []).map(session => ({ id: `session-${session.id}`, title: session.title || 'Untitled session',
+    detail: session.cwd || session.project, kind: current.opened ? 'Recently opened' : 'Session', run: () => onSession(session.id) }));
+  const items = waitingForOpened ? [] : [
+    ...(current?.opened ? sessionItems : []),
     ...savedSearches.filter(search => search.name.toLowerCase().includes(needle)).slice(0, LIMIT)
       .map(search => ({ id: `saved-${search.id}`, title: search.name, detail: savedSearchSummary(search.filters),
         kind: 'Saved search', run: () => onSavedSearch(search) })),
@@ -47,8 +68,7 @@ export default function CommandPalette({ registry, context, projects, savedSearc
       reason: command.disabled?.(context), shortcut: command.shortcuts?.[0], run: () => onExecute(command.id) })),
     ...projects.filter(project => `${project.display_name || ''} ${project.path}`.toLowerCase().includes(needle)).slice(0, LIMIT)
       .map(project => ({ id: `project-${project.path}`, title: project.display_name || project.path, detail: project.path, kind: 'Workspace', run: () => onProject(project) })),
-    ...(current?.sessions || []).map(session => ({ id: `session-${session.id}`, title: session.title || 'Untitled session',
-      detail: session.cwd || session.project, kind: 'Session', run: () => onSession(session.id) })),
+    ...(!current?.opened ? sessionItems : []),
   ];
   const activeIndex = Math.min(cursor, Math.max(0, items.length - 1));
   const activeItem = items[activeIndex];
@@ -82,7 +102,7 @@ export default function CommandPalette({ registry, context, projects, savedSearc
         {item.shortcut && <kbd>{shortcutLabel(item.shortcut, context.mac)}</kbd>}
       </div>)}
     </div>
-    <p className="command-status" role="status">{!current ? 'Searching sessions…' : current.error ? `Session search unavailable: ${current.error}`
+    <p className="command-status" role="status">{waitingForOpened ? 'Loading recently opened sessions...' : !current ? 'Searching sessions…' : current.error ? `Session search unavailable: ${current.error}`
       : !items.length ? 'No matching commands, sessions, or workspaces.' : `${items.length} results · ↑/↓ to choose · Enter to open · Esc to close`}</p>
   </dialog>;
 }

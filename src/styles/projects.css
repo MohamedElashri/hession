@@ -7,6 +7,7 @@
 .projects-view button:focus-visible,.projects-view input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .projects-view code{font-family:var(--font-mono);font-size:.85em;white-space:pre-wrap;overflow-wrap:anywhere}
 .project-browser{display:grid;grid-template-columns:minmax(180px,250px) minmax(0,1fr);min-height:0;flex:1}
+.project-browser.project-browser-scoped{grid-template-columns:minmax(0,1fr)}
 .project-picker{padding:18px 12px;overflow:auto;border-right:1px solid var(--border)}
 .project-picker h2,.project-card h2{display:flex;align-items:center;gap:8px;font-size:var(--text-base);margin:0 0 14px}
 .project-picker ul,.project-events{list-style:none;padding:0;margin:0}

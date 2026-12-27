@@ -38,7 +38,7 @@ test('developer result opens its exact entry using row position rather than ordi
   const user = userEvent.setup(); render(boot.tree);
   await screen.findByRole('heading', { name: 'Initial history' });
   await user.type(screen.getByRole('textbox', { name: 'Search sessions', exact: true }), 'alpha beta');
-  await user.click(await screen.findByRole('button', { name: /Matching passage.*Open matching entry 502 in full log/ }));
+  await user.click(await screen.findByRole('button', { name: /Matching passage.*Open matching message/ }));
   await screen.findByText('Target matching passage');
   expect(screen.getByRole('tab', { name: 'Full log' }).getAttribute('aria-selected')).toBe('true');
   expect(within(screen.getByRole('navigation', { name: 'Transcript pages' })).getByText('Page 6 of 10')).toBeTruthy();
@@ -79,7 +79,7 @@ test('refreshing a search result page keeps the reader at their scroll position'
   render(boot.tree);
   await screen.findByRole('heading', { name: 'Initial history' });
   await user.type(screen.getByRole('textbox', { name: 'Search sessions', exact: true }), 'alpha beta');
-  const hit = await screen.findByRole('button', { name: /Matching passage.*Open matching entry 502 in full log/ });
+  const hit = await screen.findByRole('button', { name: /Matching passage.*Open matching message/ });
   await user.click(hit);
   await screen.findByText('Target matching passage');
   await new Promise(resolve => requestAnimationFrame(resolve));
@@ -94,7 +94,7 @@ test('refreshing a search result page keeps the reader at their scroll position'
   const done = screen.getByRole('button', { name: 'Done' });
   await waitFor(() => expect(done.disabled).toBe(false));
   await user.click(done);
-  const refreshedHit = await screen.findByRole('button', { name: /Matching passage.*Open matching entry 502 in full log/ });
+  const refreshedHit = await screen.findByRole('button', { name: /Matching passage.*Open matching message/ });
   await waitFor(() => expect(refreshedHit.getAttribute('aria-disabled')).toBe('false'));
   await user.click(refreshedHit);
   expect(scrollsToHit()).toHaveLength(scrollsOnOpen + 1);
@@ -167,3 +167,81 @@ test('developer search preserves annotation actions and prevents mismatched lega
   await user.click(screen.getByRole('button', { name: 'Export scope' }));
   const filtered = screen.getByRole('menuitemradio', { name: 'Filtered view (Legacy search only)' }); expect(filtered.disabled).toBe(true);
 }, 10000);
+
+test('opening the second message match preserves its selection, page, scroll and focus across Files and Git', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  const hits = [
+    { ...result, entryId: 899, position: 500, excerptSource: 'user', excerpt: 'First query match' },
+    { ...result, excerptSource: 'agent', excerpt: 'Second query match' },
+    { ...result, entryId: 901, position: 502, excerptSource: 'toolOutput', excerpt: 'Third query match' },
+  ];
+  const project = { workspace_id: 45, display_name: 'Build tools', recorded_path: 'build-box:/work/build', host: 'build-box',
+    session_count: 1, local_session_count: 0 };
+  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function () {
+    return this.matches('[data-session-list]') ? [new DOMRect(0, 0, 320, 180)] : [];
+  });
+  api.mockImplementation(async (command, args) => {
+    if (command === 'developer_search') {
+      return args.request.cursor
+        ? { results: hits, countLowerBound: 3, nextCursor: null }
+        : { results: [{ ...hits[0], entryId: 15, position: 14, excerpt: 'Another result on page one' }], countLowerBound: 4, nextCursor: 'second-page' };
+    }
+    if (command === 'project_files') return { project, files: [] };
+    if (command === 'project_activity') return { evidence: [] };
+    if (command === 'recorded_git') return { contexts: [] };
+    const data = await handler(command, args);
+    if (command === 'get_session' && args.id === '2') return { ...data, session: { ...data.session, workspace_id: project.workspace_id } };
+    return data;
+  });
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'Initial history' });
+  await user.type(screen.getByRole('textbox', { name: 'Search sessions', exact: true }), 'query match');
+  await user.click(screen.getByRole('button', { name: 'Messages', exact: true }));
+  await screen.findByText('Another result on page one');
+  const pages = () => within(screen.getByRole('navigation', { name: 'Developer search pages' }));
+  const results = () => within(screen.getByRole('region', { name: 'Developer search results' }));
+  await user.click(pages().getByRole('button', { name: 'Next developer results' }));
+  const second = await results().findByRole('button', { name: /^Agent Second query match/ });
+  await user.click(second);
+  await waitFor(() => expect(document.getElementById('entry-900')?.classList.contains('search-target')).toBe(true));
+  expect(second.getAttribute('aria-current')).toBe('true');
+  expect(results().getByRole('button', { name: /^You First query match/ }).hasAttribute('aria-current')).toBe(false);
+  expect(results().getByRole('button', { name: /^Tool output Third query match/ }).hasAttribute('aria-current')).toBe(false);
+  screen.getByRole('region', { name: 'Developer search results' }).scrollTop = 137;
+
+  await user.click(screen.getByLabelText('More session actions'));
+  await user.click(screen.getByRole('button', { name: 'Files and Git for this workspace' }));
+  await screen.findByRole('heading', { name: project.display_name });
+  await user.click(screen.getByRole('button', { name: 'Back to session' }));
+  const restored = await results().findByRole('button', { name: /^Agent Second query match/ });
+  await waitFor(() => expect(document.activeElement).toBe(restored));
+  expect(restored.getAttribute('aria-current')).toBe('true');
+  expect(pages().getByText('Page 2')).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Developer search results' }).scrollTop).toBe(137);
+  expect(api.mock.calls.filter(([command]) => command === 'developer_search').at(-1)[1].request.cursor).toBe('second-page');
+}, 15000);
+
+test('the empty palette prioritizes the session explicitly opened in the reader', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  const nonce = 'b'.repeat(32);
+  api.mockImplementation(async (command, args) => {
+    if (command === 'get_recently_opened_sessions') {
+      return { sessions: args.sessions.map(({ id }) => sessions.find(session => session.id === id)) };
+    }
+    const data = await handler(command, args);
+    return command === 'get_session'
+      ? { ...data, readToken: `s1:fixture-library:1:0:${args.id}:${nonce}:1::0:reading2:page:1` }
+      : data;
+  });
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'Initial history' });
+  await user.click(screen.getByRole('button', { name: /^Claude Code.*Other history/ }));
+  await screen.findByRole('heading', { name: 'Other history' });
+  await user.click(screen.getByRole('button', { name: 'Open command palette' }));
+  const palette = within(screen.getByRole('dialog', { name: 'Command palette' }));
+  const opened = await palette.findByRole('option', { name: /Recently opened Other history/ });
+  expect(palette.getAllByRole('option')[0]).toBe(opened);
+  expect(api).toHaveBeenCalledWith('get_recently_opened_sessions', { sessions: [{ id: 2, libraryIdentity: 'fixture-library', nonce }] });
+});

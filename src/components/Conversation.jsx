@@ -35,7 +35,7 @@ function ContextChips({ context }) {
 
 function Prompt({ prompt, onBookmark }) {
   const copyText = [prompt.command, prompt.text, ...prompt.pasted].filter(Boolean).join('\n\n');
-  return <article className="prompt-card" aria-label="Your message">
+  return <article className="prompt-card" aria-label="Your message" data-reading-entry={prompt.entry.id}>
     <header className="turn-head">
       <span className="turn-avatar"><User size={13}/></span>
       <strong>You</strong>
@@ -72,7 +72,7 @@ function ToolCalls({ calls }) {
 }
 
 function ReplyItem({ item, onBookmark }) {
-  if (item.type === 'text') return <div className={onBookmark ? 'reply-text has-message-bookmark' : 'reply-text'}>
+  if (item.type === 'text') return <div className={onBookmark ? 'reply-text has-message-bookmark' : 'reply-text'} data-reading-entry={item.entry.id}>
     <div className="markdown-body"><Markdown text={item.text} preserveLines/></div>
     {onBookmark ? <div className="message-copy-actions">
       <CopyButton text={item.text} label="Copy reply"/>
@@ -109,7 +109,7 @@ export function PromptIndex({ turns, onOpen }) {
   return <ol className="prompt-index">{prompts.map((turn, i) => {
     const calls = turn.items.reduce((n, item) => n + (item.type === 'tools' ? item.calls.length : 0), 0);
     const replies = turn.items.filter(item => item.type === 'text').length;
-    return <li key={turn.id}><button type="button" onClick={() => onOpen(turn.id)}>
+    return <li key={turn.id} data-reading-entry={turn.prompt.entry.id}><button type="button" onClick={() => onOpen(turn.id)}>
       <span className="turn-number">{i + 1}</span>
       <span className="prompt-index-text">{turn.prompt.command && <code>{turn.prompt.command}</code>} {turn.prompt.text || (turn.prompt.pasted.length ? 'Pasted text' : '')}</span>
       <span className="prompt-index-meta">{timeOf(turn.prompt.entry)} · {replies} repl{replies === 1 ? 'y' : 'ies'}{calls ? ` · ${calls} tool call${calls === 1 ? '' : 's'}` : ''}</span>

@@ -9,12 +9,15 @@
 .developer-search-hit { display: flex; flex-direction: column; gap: 7px; width: 100%; padding: 12px 32px 12px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); text-align: left; color: var(--text); overflow-wrap: anywhere; }
 .developer-search-hit:hover, .developer-search-hit:focus-visible { border-color: var(--accent); background: var(--accent-soft); }
 .developer-search-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.developer-search-hit.session-selected { border-color: var(--accent); }
+.developer-search-hit.session-selected { border-color: var(--accent); background: var(--accent-soft); }
+.developer-search-source { font-size: var(--text-xs); font-weight: 600; color: var(--text-2); }
+.developer-search-message .developer-search-title { font-size: var(--text-xs); color: var(--text-2); }
 .developer-search-meta, .developer-search-location { font-size: var(--text-xs); color: var(--text-3); }
 .developer-search-project { display: flex; gap: 5px; align-items: baseline; color: var(--text-2); font-size: var(--text-xs); }
 .developer-search-project svg { flex-shrink: 0; }
 .developer-search-excerpt { font-size: var(--text-sm); line-height: 1.5; white-space: pre-wrap; }
-.developer-search-excerpt mark { background: var(--accent-soft); color: var(--text); border-radius: 2px; }
+.developer-search-message .developer-search-excerpt { font-size: var(--text-base); }
+.developer-search-excerpt mark { background: color-mix(in srgb, var(--accent) 25%, transparent); color: var(--text); border-radius: 2px; }
 .developer-search-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .developer-search-star { position: absolute; right: 6px; top: 8px; }
 .developer-search-position { display: inline; }

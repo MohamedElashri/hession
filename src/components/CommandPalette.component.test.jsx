@@ -2,12 +2,25 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { api } from '../api.js';
+import { storageKey } from '../brand.js';
 import { createCommandRegistry } from '../commands.js';
+import { readRecentlyOpenedSessions, rememberOpenedSession } from '../recent-sessions.js';
 import CommandPalette from './CommandPalette.jsx';
 import ShortcutHelp from './ShortcutHelp.jsx';
 
 vi.mock('../api.js', () => ({ api: vi.fn() }));
-beforeEach(() => { api.mockReset(); api.mockResolvedValue({ sessions: [] }); });
+beforeEach(() => {
+  api.mockReset();
+  api.mockResolvedValue({ sessions: [] });
+  const saved = new Map();
+  vi.stubGlobal('localStorage', {
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+  });
+});
+
+const nonce = id => id.toString(16).padStart(32, '0');
+const readToken = (id, library = 'test-library') => `s1:${library}:1:0:${id}:${nonce(id)}:0::0:reading2:page:1:limit:100`;
 
 function props(overrides = {}) {
   return { registry: createCommandRegistry([
@@ -66,6 +79,53 @@ test('session discovery is debounced, bounded and ignores late results', async (
   await waitFor(() => expect(screen.queryByText('Outdated session')).toBeNull());
   await user.keyboard('{Enter}');
   expect(callbacks.onSession).toHaveBeenCalledWith(1);
+});
+
+test('empty palette prioritizes opened sessions and typed search keeps its current behavior', async () => {
+  const user = userEvent.setup();
+  rememberOpenedSession(2, readToken(2));
+  rememberOpenedSession(10, readToken(10));
+  api.mockImplementation(command => Promise.resolve({ sessions: command === 'get_recently_opened_sessions'
+    ? [{ id: 10, title: 'Last opened' }, { id: 2, title: 'Opened earlier' }]
+    : [{ id: 8, title: 'Matching session' }] }));
+  const callbacks = props();
+  render(<CommandPalette {...callbacks}/>);
+  const last = await screen.findByRole('option', { name: 'Recently opened Last opened' });
+  expect(screen.getAllByRole('option').slice(0, 2)).toEqual([
+    last, screen.getByRole('option', { name: 'Recently opened Opened earlier' }),
+  ]);
+  expect(last.getAttribute('aria-selected')).toBe('true');
+  await user.keyboard('{Enter}');
+  expect(callbacks.onSession).toHaveBeenLastCalledWith(10);
+  expect(api).toHaveBeenCalledExactlyOnceWith('get_recently_opened_sessions', { sessions: [
+    { id: 10, libraryIdentity: 'test-library', nonce: nonce(10) },
+    { id: 2, libraryIdentity: 'test-library', nonce: nonce(2) },
+  ] });
+
+  await user.type(screen.getByRole('combobox'), 'Matching');
+  await screen.findByRole('option', { name: 'Session Matching session' });
+  expect(screen.queryByRole('option', { name: /Recently opened/ })).toBeNull();
+  await user.keyboard('{Enter}');
+  expect(callbacks.onSession).toHaveBeenLastCalledWith(8);
+});
+
+test('an empty opened list falls back to activity while storage keeps only bounded session identities', async () => {
+  for (let id = 1; id <= 13; id++) rememberOpenedSession(id, readToken(id));
+  rememberOpenedSession(2, readToken(2));
+  rememberOpenedSession(99, readToken(2));
+  const opened = readRecentlyOpenedSessions();
+  expect(opened).toHaveLength(12);
+  expect(opened[0]).toEqual({ id: 2, libraryIdentity: 'test-library', nonce: nonce(2) });
+  expect(opened.some(item => item.id === 1 || item.id === 99)).toBe(false);
+  expect(JSON.parse(localStorage.getItem(storageKey('opened-sessions')))).toEqual(opened);
+  rememberOpenedSession(101, readToken(101, 'new-library'));
+  expect(readRecentlyOpenedSessions()).toEqual([{ id: 101, libraryIdentity: 'new-library', nonce: nonce(101) }]);
+
+  api.mockImplementation(command => Promise.resolve({ sessions: command === 'get_recently_opened_sessions'
+    ? [] : [{ id: 8, title: 'Recent activity' }] }));
+  render(<CommandPalette {...props()}/>);
+  await screen.findByRole('option', { name: 'Session Recent activity' });
+  expect(screen.queryByRole('option', { name: /Recently opened/ })).toBeNull();
 });
 
 test('search failure, empty results and Linux shortcut help are explicit', async () => {

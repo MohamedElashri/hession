@@ -122,7 +122,7 @@ test('Catch up reads bounded excerpts on demand and jumps to both source message
       firstPrompt: { text: sessions[0].title, truncated: false, entryId: first.id, position: 0, sessionToken },
       latestReply: { text: reply, truncated: true, entryId: latest.id, position: 202, sessionToken },
     });
-    if (command === 'get_session') {
+    if (command === 'get_session' && args.id === '1') {
       const offset = (Number(args.page) - 1) * 100;
       return Promise.resolve({
         session: sessions[0], total: 203, limit: 100, offset,
@@ -161,6 +161,61 @@ test('Catch up reads bounded excerpts on demand and jumps to both source message
   expect(api.mock.calls.filter(([command]) => command === 'get_session').at(-1)).toEqual([
     'get_session', { id: '1', page: '1', limit: '100' },
   ]);
+
+  await user.click(screen.getByRole('button', { name: /^Claude Code.*Related Claude session/ }));
+  await screen.findByRole('heading', { name: sessions[1].title });
+  expect(screen.getByRole('tab', { name: 'Conversation' }).getAttribute('aria-selected')).toBe('true');
+});
+
+test('returning to a long transcript restores its last visible message and falls back when it is replaced', async () => {
+  const user = userEvent.setup();
+  const fallback = api.getMockImplementation();
+  const message = (id, text) => ({ id, ordinal: id, kind: 'message', role: 'user', parts: [{ kind: 'text', text }] });
+  let rewritten = false;
+  api.mockImplementation((command, args) => {
+    if (command !== 'get_session' || args.id !== '1') return fallback(command, args);
+    const later = args.page === '2';
+    const entries = later
+      ? [message(101, 'First message on page two'), rewritten ? message(900, 'Replacement message') : message(105, 'Where I left off')]
+      : [message(1, 'The opening message')];
+    return Promise.resolve({
+      session: sessions[0], entries, total: 102, limit: 100, offset: later ? 100 : 0,
+      readToken: `s1:fixture:1:0:1:session-one:${rewritten ? 2 : 1}:reading2:${args.page}`,
+    });
+  });
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    if (this.matches('.transcript-scroll')) return new DOMRect(0, 100, 600, 200);
+    if (this.hasAttribute('data-reading-entry')) {
+      const scroller = this.closest('.transcript-scroll');
+      const index = [...scroller.querySelectorAll('[data-reading-entry]')].indexOf(this);
+      return new DOMRect(0, 120 + index * 160 - scroller.scrollTop, 580, 120);
+    }
+    return new DOMRect();
+  });
+
+  const mounted = render(boot.tree);
+  await screen.findByText('The opening message');
+  await user.click(screen.getByRole('button', { name: 'Next transcript page' }));
+  await screen.findByText('Where I left off');
+  screen.getByRole('region', { name: 'Transcript' }).scrollTop = 190;
+  await user.click(screen.getByRole('button', { name: /^Claude Code.*Related Claude session/ }));
+  await screen.findByRole('heading', { name: sessions[1].title });
+  await user.click(screen.getByRole('button', { name: /^Codex.*Regular project session/ }));
+  await screen.findByText('Where I left off');
+  expect(screen.getByRole('region', { name: 'Transcript' }).scrollTop).toBe(190);
+
+  fireEvent(window, new Event('pagehide'));
+  mounted.unmount();
+  render(boot.tree);
+  await screen.findByText('Where I left off');
+  expect(screen.getByRole('region', { name: 'Transcript' }).scrollTop).toBe(190);
+
+  await user.click(screen.getByRole('button', { name: /^Claude Code.*Related Claude session/ }));
+  await screen.findByRole('heading', { name: sessions[1].title });
+  rewritten = true;
+  await user.click(screen.getByRole('button', { name: /^Codex.*Regular project session/ }));
+  await screen.findByText('Replacement message');
+  expect(screen.getByRole('region', { name: 'Transcript' }).scrollTop).toBe(0);
 });
 
 test('Session details opens as a dialog and its work link search opens the original URL in search', async () => {

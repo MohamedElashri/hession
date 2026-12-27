@@ -61,6 +61,41 @@ test('remote and synced-only workspaces disable local inspection', async () => {
   expect((await screen.findByRole('button', { name: 'Inspect local Git' })).disabled).toBe(true);
   expect(screen.getByText('SSH host box', { exact: false })).toBeTruthy(); expect(calls('inspect_git')).toHaveLength(0);
 });
+
+test('opening exact workspace evidence uses its recorded ID and keeps the originating session accessible', async () => {
+  const user = userEvent.setup();
+  const destination = { ...remote, workspace_id: 42, recorded_path: 'other-box:/work/project', host: 'other-box' };
+  const onBackToSession = vi.fn();
+  api.mockImplementation(async (command, args) => command === 'project_files'
+    ? { project: destination, files: [file], has_more: false, next_offset: null }
+    : handler(command, args));
+  render(<ProjectsView workspaceId={destination.workspace_id} onBackToSession={onBackToSession} onSelectSession={vi.fn()}/>);
+  await screen.findByText('other-box:/work/project');
+  expect(calls('project_catalog')).toHaveLength(0);
+  expect(calls('project_files')).toEqual([['project_files', { workspaceId: 42, page: { limit: 20, offset: 0 }, filenameFilter: null }]]);
+  expect(screen.getByRole('button', { name: 'Inspect local Git' }).disabled).toBe(true);
+
+  await user.type(screen.getByRole('searchbox', { name: 'Filter reported filenames' }), 'src');
+  await waitFor(() => expect(api).toHaveBeenCalledWith('project_files', { workspaceId: 42, page: { limit: 20, offset: 0 }, filenameFilter: 'src' }));
+  expect(screen.getByText('other-box:/work/project')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Back to session' }));
+  expect(onBackToSession).toHaveBeenCalledTimes(1);
+});
+
+test('an unavailable recorded workspace never opens evidence for another workspace', async () => {
+  const user = userEvent.setup();
+  const onBackToSession = vi.fn();
+  api.mockImplementation(async (command, args) => {
+    if (command === 'project_files') throw new Error('Project is unavailable or outside the allowed workspace scope');
+    return handler(command, args);
+  });
+  render(<ProjectsView workspaceId={42} onBackToSession={onBackToSession} onSelectSession={vi.fn()}/>);
+  expect((await screen.findByRole('alert')).textContent).toContain('Project is unavailable');
+  expect(calls('project_catalog')).toHaveLength(0);
+  expect(calls('project_activity')).toHaveLength(0);
+  await user.click(screen.getByRole('button', { name: 'Back to session' }));
+  expect(onBackToSession).toHaveBeenCalledTimes(1);
+});
 test('stale file responses from another workspace never replace the current evidence', async () => {
   const user = userEvent.setup(); let finish;
   api.mockImplementation((command, args) => command === 'project_files' && args.workspaceId === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(command === 'project_files' ? { files: [{ ...file, reported_path: 'remote.rs' }] } : handler(command, args)));
