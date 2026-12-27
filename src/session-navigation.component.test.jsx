@@ -57,6 +57,7 @@ test('saved searches restore filters, result type, and first page from the palet
   fireEvent.change(search, { target: { value: 'build errors' } });
   fireEvent.click(screen.getByRole('button', { name: 'Starred', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: 'Messages', exact: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Search options' }));
   fireEvent.click(screen.getByRole('button', { name: 'Saved searches', exact: true }));
   const dialog = screen.getByRole('dialog', { name: 'Saved searches' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Save current search' }));
@@ -79,6 +80,7 @@ test('saved searches restore filters, result type, and first page from the palet
   });
   fireEvent.click(screen.getByRole('button', { name: 'Next developer results' }));
   await waitFor(() => expect(api.mock.calls.filter(([name]) => name === 'developer_search').at(-1)[1].request.cursor).toBe('cursor-next'));
+  fireEvent.click(screen.getByRole('button', { name: 'Search options' }));
   fireEvent.click(screen.getByRole('button', { name: 'Saved searches', exact: true }));
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^My build review/ }));
   await waitFor(() => expect(api.mock.calls.filter(([name]) => name === 'developer_search').at(-1)[1].request.cursor).toBeNull());

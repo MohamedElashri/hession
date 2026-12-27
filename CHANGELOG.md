@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Improved
+
+- Simplify the session toolbar with one search field, a Filters panel, and removable filter chips.
+- Give the conversation one header with Resume, on-demand search, and a More menu for session actions.
+- Jump to the newest entry in long transcripts, fold completed tool calls, and show the launch destination before resuming.
+
 ## [0.5.9] - 2026-12-09
 
 ### Added

@@ -5,17 +5,17 @@ import SessionSearch from './components/SessionSearch.jsx';
 import SessionReview from './components/SessionReview.jsx';
 import { ARCHIVE_LABELS, normalizeWorkLink } from './session-review.js';
 import TranscriptPagination from './components/TranscriptPagination.jsx';
-import ReadingControls, { PanelResize } from './components/ReadingControls.jsx';
+import ReadingControls, { BrowseSessions, PanelResize } from './components/ReadingControls.jsx';
 import { applyReadingWidths, createReadingLayout } from './reading-layout.js';
 import { createLibraryRefresh } from './library-refresh.js';
 import DeveloperSearch from './components/DeveloperSearch.jsx';
+import SessionSearchToolbar from './components/SessionSearchToolbar.jsx';
 import MessageBookmarks, { MessageBookmarkButton } from './components/MessageBookmarks.jsx';
 import OptionFilter from './components/OptionFilter.jsx';
 import {
-  Archive, ArrowRight, Bookmark, Bot, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Code2,
+  Archive, ArrowRight, Bookmark, Bot, Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Code2,
   Copy, Download, FileCode2, Folder, GitBranch, Laptop, Layers3,
-  ListFilterPlus,
-  LoaderCircle, Menu, MessageSquareText, PanelLeftClose, Plus, RefreshCw, Search,
+  LoaderCircle, Menu, MessageSquareText, PanelLeftClose, RefreshCw, Search,
   Server, Sparkles, Square, Star, Tag, Terminal, TrendingUp, User, X,
 } from 'lucide-react';
 import { api, hasTauriRuntime } from './api.js';
@@ -23,7 +23,7 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { exportFilename, transcriptFormats } from './export.js';
 import { BRAND, READY_EVENT, storageKey } from './brand.js';
 import { listen } from '@tauri-apps/api/event';
-import ExportSelect from './components/ExportSelect.jsx';
+import ResumeDialog from './components/ResumeDialog.jsx';
 import TranscriptExportDialog from './components/TranscriptExportDialog.jsx';
 import SyncMenu from './components/SyncMenu.jsx';
 import BrandMark from './components/BrandMark.jsx';
@@ -41,10 +41,12 @@ import IndexingControl from './components/IndexingControl.jsx';
 import { Conversation, PromptIndex } from './components/Conversation.jsx';
 import ToolActivity, { TextPanel } from './components/ToolActivity.jsx';
 import { readNavigation, writeNavigation } from './navigation.js';
-import DateFilter from './components/DateFilter.jsx';
+import AgentFilter from './components/AgentFilter.jsx';
+import DateFilter, { dateFilterLabel } from './components/DateFilter.jsx';
 import ModelFilter from './components/ModelFilter.jsx';
 import BranchFilter from './components/BranchFilter.jsx';
 import ToolFilter from './components/ToolFilter.jsx';
+import WorkspaceFilter from './components/WorkspaceFilter.jsx';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import './styles/base.css';
@@ -153,8 +155,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     apply();return readingLayout.subscribe(apply);
   },[readingLayout]);
   const [paletteOpen,setPaletteOpen]=useState(false),[shortcutsOpen,setShortcutsOpen]=useState(false);
-  const [resumeOpen,setResumeOpen]=useState(false),[resumeBusy,setResumeBusy]=useState(false),[resumeInfo,setResumeInfo]=useState(null),[resumeError,setResumeError]=useState(''),[resumeCopied,setResumeCopied]=useState(false),[resumeTerminals,setResumeTerminals]=useState([]),[resumeTerminal,setResumeTerminal]=useState('');
-  const resumeDialogRef=useRef(null);
+  const [resumeSession,setResumeSession]=useState(null);
   const [loading,setLoading]=useState(true),[detailLoading,setDetailLoading]=useState(false),[notice,setNotice]=useState('');
   const [detailError,setDetailError]=useState('');
   const [entryFilter,setEntryFilter]=useState('all'); // full log: 'all' | 'user' | 'assistant' | 'tool' | 'event'
@@ -204,7 +205,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     setExpandedTranscript(null);
     setEntryRead(null);
     setContinuationOpen(false);
-    setResumeOpen(false);setResumeInfo(null);setResumeError('');setResumeCopied(false);setResumeTerminals([]);setResumeTerminal('');
+    setResumeSession(null);
     const target=sourceJump&&String(sourceJump.sessionId)===String(selected)?sourceJump:null;
     setSearchTarget(target?{entryId:target.entryId,sessionToken:target.sessionToken}:null);setCollapsedEntries(new Set());setDetailPage(target?Math.floor(target.position/DETAIL_PAGE_SIZE)+1:1);setTagDraft('');
   }
@@ -228,10 +229,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     detailRequest.current++;
     setSourceJump(null);
     pageScroll.current=null;
+    if(readingLayout.getVisibility().searchVisible)readingLayout.update({searchVisible:false},{persist:false});
     setDetailPage(1);setDetail(null);setDetailError('');setDetailLoading(true);
     navigate({view:'sessions',selected:sessionId,selectionExplicit:true});
     setMobileNav(false);
-  },[navigate,setMobileNav]);
+  },[navigate,readingLayout,setMobileNav]);
   const updateAnalyticsNavigation=useCallback(patch=>{
     navigate({analytics:{...navigationRef.current.analytics,...patch}},{replace:true});
   },[navigate]);
@@ -242,13 +244,14 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       navigationRef.current=next;
       detailRequest.current++;
       pageScroll.current=null;
+      if(readingLayout.getVisibility().searchVisible)readingLayout.update({searchVisible:false},{persist:false});
       setDetailPage(1);setDetail(null);setDetailError('');
       setNavigation(next);
       setMobileNav(false);setSortOpen(false);setSyncMenuOpen(false);
     };
     window.addEventListener('popstate',handlePopState);
     return()=>window.removeEventListener('popstate',handlePopState);
-  },[]);
+  },[readingLayout]);
 
   const toggleCollapse=useCallback((id)=>{
     setCollapsedEntries(prev=>{
@@ -264,59 +267,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     catch{setNotice('Could not access the clipboard. Check browser permissions and try again.');}
   };
 
-  const openResume=async()=>{
-    if(!detail||resumeBusy)return;
-    setResumeOpen(true);setResumeBusy(true);setResumeError('');setResumeInfo(null);setResumeCopied(false);
-    try{
-      const [terms,info]=await Promise.all([
-        api('list_terminals').catch(()=>null),
-        api('get_resume_info',{id:String(detail.session.id)}),
-      ]);
-      const list=terms?.terminals||[];
-      setResumeTerminals(list);
-      setResumeTerminal(terms?.saved||'default');
-      setResumeInfo(info);
-    }catch(e){setResumeError(e.message||'Could not prepare resume command.');}
-    finally{setResumeBusy(false);}
-  };
-  const changeResumeTerminal=async(value)=>{
-    if(!value||value===resumeTerminal)return;
-    setResumeTerminal(value);
-    try{await api('set_terminal_preference',{terminal:value});}
-    catch(e){setNotice(e.message);}
-    if(!detail)return;
-    setResumeBusy(true);setResumeError('');
-    try{
-      const info=await api('get_resume_info',{id:String(detail.session.id),terminal:value});
-      setResumeInfo(info);
-    }catch(e){setResumeError(e.message||'Could not prepare resume command.');}
-    finally{setResumeBusy(false);}
-  };
-  const launchResume=async()=>{
-    if(!detail||resumeBusy)return;
-    setResumeBusy(true);setResumeError('');
-    try{
-      const result=await api('resume_session',{id:String(detail.session.id),terminal:resumeTerminal||null});
-      if(result?.ok){
-        setResumeOpen(false);setResumeInfo(null);
-        setNotice(`Resumed in ${result.terminal||'terminal'}.`);
-      }else{
-        if(result&&typeof result==='object')setResumeInfo(result);
-        setResumeError(result?.message||'Could not launch the session.');
-      }
-    }catch(e){setResumeError(e.message||'Could not launch the session.');}
-    finally{setResumeBusy(false);}
-  };
+  const openResume=()=>{if(detail)setResumeSession(detail.session);};
   const openInEditor=async()=>{
     if(!detail)return;
     try{await api('open_in_editor',{id:String(detail.session.id)});setNotice(detail.session.host?`Opening in VS Code on ${detail.session.host}…`:'Opening in VS Code…');}
     catch(e){setNotice(e.message||'Could not open VS Code.');}
-  };
-  const copyResumeCommand=async()=>{
-    const text=resumeInfo?.displayCommand||resumeInfo?.display_command||'';
-    if(!text)return;
-    try{await navigator.clipboard.writeText(text);setResumeCopied(true);setTimeout(()=>setResumeCopied(false),1400);}
-    catch{setNotice('Could not access the clipboard. Check browser permissions and try again.');}
   };
 
   const [metadataState,setMetadataState]=useState({agents:'loading',projects:'loading',stats:'loading',facets:'loading','sync/checkpoints':'loading'});
@@ -504,7 +459,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   };
   const runExport=async()=>{
     if(exportJobRef.current)return;
-    if(developerSearchActive&&exportScope==='filtered'){setExportError('Switch to Legacy search for filtered transcript exports, or choose the selected session or whole library.');return;}
+    if(developerSearchActive&&exportScope==='filtered'){setExportError('Choose Search options > Legacy search for filtered transcript exports, or export the selected session or whole library.');return;}
     const exportSession=exportScope==='session'?detail?.session:null;
     if(exportScope==='session'&&(!exportSession||isDetailLoading)){setExportError('Select a session to export.');return;}
     const expectedSession=exportSession?{sourceUri:exportSession.source_uri,externalId:exportSession.external_id??null,readToken:detail.readToken}:null;
@@ -700,14 +655,22 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
 
   const syncLabel=syncStarting?'Starting…':syncStopping||sync.phase==='stopping'?'Stopping…':sync.running?(sync.phase==='mirroring'?'Refreshing SSH histories…':`Syncing ${sync.filesDone||0}/${sync.filesTotal||0}`):'Sync';
   const lastSyncText=metadataState['sync/checkpoints']==='loading'?'Loading…':metadataState['sync/checkpoints']==='error'?'Unavailable':latestSync?relativeAgo(latestSync,currentTime):'Never';
-  const filterDefaults=!(includeSubagents||timeFilter||modelFilters.length||branchFilter||toolFilters.length||starredOnly||tagFilters.length||hostFilter||agentFilter||projectFilter||archiveScope!=='active');
   const clearAllFilters=()=>{setIncludeSubagents(false);setTimeFilter('');setModelFilters([]);setBranchFilter('');setToolFilters([]);setStarredOnly(false);setTagFilters([]);setHostFilter('');setAgentFilter('');setProjectFilter('');setArchiveScope('active');};
   const showSearchResults=()=>navigate({view:'sessions',selected:null,selectionExplicit:true});
+  const narrowSessionLayout=()=>window.matchMedia?.('(max-width: 760px)')?.matches;
   const revealNarrowSessionList=()=>{
-    if(window.matchMedia?.('(max-width: 760px)')?.matches)showSearchResults();
+    if(selected&&narrowSessionLayout())showSearchResults();
+  };
+  const changeFilter=setter=>value=>{
+    setter(value);
+    revealNarrowSessionList();
   };
   const updateQuery=value=>{
-    if(!value.trim()&&!navigationRef.current.selected)navigate({selectionExplicit:false},{replace:true});
+    if(value.trim()){
+      revealNarrowSessionList();
+      if(layoutFlags.listHidden)readingLayout.update({listHidden:false});
+    }
+    if(!value.trim()&&!navigationRef.current.selected&&!narrowSessionLayout())navigate({selectionExplicit:false},{replace:true});
     setQuery(value);
   };
   const findWorkLink=url=>{
@@ -761,16 +724,28 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     requestAnimationFrame(()=>document.querySelector('.detail-column')?.focus());
   };
   const hostName=h=>h==='@local'?'This computer':h;
+  const hostOptions=[{value:'@local',label:hostName('@local')},...(facets.hosts||[]).map(host=>({value:host.value,label:host.value}))];
   const activeChips=[
+    starredOnly&&{key:'starred',icon:<Star size={12}/>,label:'Starred',clear:()=>setStarredOnly(false)},
+    includeSubagents&&{key:'subagents',icon:<Bot size={12}/>,label:'Show subagents',clear:()=>setIncludeSubagents(false)},
     archiveScope!=='active'&&{key:'archive',label:ARCHIVE_LABELS[archiveScope],clear:()=>setArchiveScope('active')},
     hostFilter&&{key:'host',icon:hostFilter==='@local'?<Laptop size={12}/>:<Server size={12}/>,label:hostName(hostFilter),clear:()=>setHostFilter('')},
     agentFilter&&{key:'agent',icon:<span className={`agent-dot ${agentColors[agentFilter]||'gray'}`}/>,label:familyLabel(agentFilter),clear:()=>setAgentFilter('')},
     projectFilter&&{key:'project',icon:<Folder size={12}/>,label:shortPath(projectFilter),title:projectFilter,clear:()=>setProjectFilter('')},
+    timeFilter&&{key:'date',icon:<Calendar size={12}/>,label:dateFilterLabel(timeFilter),clear:()=>setTimeFilter('')},
+    branchFilter&&{key:'branch',icon:<GitBranch size={12}/>,label:branchFilter,clear:()=>setBranchFilter('')},
+    ...modelFilters.map(model=>({key:`model-${model}`,icon:<Sparkles size={12}/>,label:model,clear:()=>setModelFilters(models=>models.filter(item=>item!==model))})),
+    ...toolFilters.map(tool=>({key:`tool-${tool}`,icon:<Terminal size={12}/>,label:tool,clear:()=>setToolFilters(tools=>tools.filter(item=>item!==tool))})),
     ...tagFilters.map(tag=>({key:`tag-${tag}`,icon:<Tag size={12}/>,label:tag,clear:()=>setTagFilters(tags=>tags.filter(t=>t!==tag))})),
   ].filter(Boolean);
+  const filterDefaults=!activeChips.length;
+  const facetAvailability={loading:metadataState.facets==='loading',error:metadataState.facets==='error',onRetry:loadMeta};
   const navCount=n=><span className="nav-count">{Number(n||0).toLocaleString()}</span>;
 
   const sessionUnavailable=()=>view!=='sessions'||!hasSelectedDetail||isDetailLoading?'Open a loaded session first.':null;
+  const openTranscriptSearch=()=>{readingLayout.update({searchVisible:true},{persist:false});focusAfterRender('[aria-label="Search this session"]');};
+  const closeTranscriptSearch=()=>{readingLayout.update({searchVisible:false},{persist:false});focusAfterRender('.reader-search-button');};
+  const browseSessionsFromReader=()=>{readingLayout.update({focusMode:false,listHidden:false,searchVisible:false});navigate({selected:null,selectionExplicit:true});};
   const keyboardContext=useMemo(()=>({mac:isMacPlatform(),view}),[view]);
   // Feature views add definitions here: the palette, shortcut dispatch and help
   // consume this same registry. Disabled predicates return a visible reason.
@@ -779,7 +754,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     {id:'palette.open',title:'Open command palette',shortcuts:['Mod+k'],allowInInput:true,run:()=>setPaletteOpen(true)},
     {id:'search.global',title:'Search all sessions',shortcuts:['/'],run:()=>{readingLayout.update({focusMode:false,filtersHidden:false});setView('sessions');focusAfterRender('[aria-label="Search sessions"]');}},
     {id:'search.saved',title:'Manage saved searches',run:()=>setSavedSearchesOpen(true)},
-    {id:'search.session',title:'Search this session',shortcuts:['Mod+f'],allowInInput:true,disabled:sessionUnavailable,run:()=>{readingLayout.update({searchVisible:true});focusAfterRender('[aria-label="Search this session"]');}},
+    {id:'search.session',title:'Search this session',shortcuts:['Mod+f'],allowInInput:true,disabled:sessionUnavailable,run:openTranscriptSearch},
     {id:'message-bookmarks.open',title:'Open message bookmarks',run:()=>setMessageBookmarks({})},
     {id:'sidebar.toggle',title:'Toggle sidebar',shortcuts:['Mod+b'],run:()=>{
       if(layoutFlags.focusMode){readingLayout.update({focusMode:false,navHidden:false});setMobileNav(window.matchMedia('(max-width: 1100px)').matches);focusAfterRender('.nav-primary button');return;}
@@ -823,12 +798,12 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   /* eslint-enable react-hooks/refs */
   useEffect(()=>{
     const onKeyDown=event=>{
-      const modalOpen=paletteOpen||shortcutsOpen||settingsOpen||exportOpen||resumeOpen||continuationOpen||Boolean(messageBookmarks);
+      const modalOpen=paletteOpen||shortcutsOpen||settingsOpen||exportOpen||Boolean(resumeSession)||continuationOpen||Boolean(messageBookmarks);
       commandRegistry.handleKeyDown(event,keyboardEventContext(event,{...keyboardContext,modalOpen}));
     };
     window.addEventListener('keydown',onKeyDown);
     return()=>window.removeEventListener('keydown',onKeyDown);
-  },[commandRegistry,keyboardContext,paletteOpen,shortcutsOpen,settingsOpen,exportOpen,resumeOpen,continuationOpen,messageBookmarks,sortOpen,syncMenuOpen,mobileNav]);
+  },[commandRegistry,keyboardContext,paletteOpen,shortcutsOpen,settingsOpen,exportOpen,resumeSession,continuationOpen,messageBookmarks,sortOpen,syncMenuOpen,mobileNav]);
   const runPaletteAction=action=>{setPaletteOpen(false);requestAnimationFrame(action);};
   const navigateSidebar=event=>{
     if(!event.target.matches('.nav-item')||event.altKey||event.metaKey||event.ctrlKey||event.isComposing)return;
@@ -837,7 +812,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   };
 
   const readerActive=view==='sessions'&&Boolean(selected);
-  return <div ref={layoutRoot} className={`app-shell ${sidebarHidden?'sidebar-hidden':''} ${readerActive?'has-selected-session':''} ${readerActive&&layoutFlags.focusMode?'reader-focus':''} ${readerActive&&layoutFlags.listHidden?'reader-list-hidden':''} ${readerActive&&layoutFlags.filtersHidden?'reader-filters-hidden':''} ${readerActive&&layoutFlags.headerHidden?'reader-header-hidden':''} ${readerActive&&layoutFlags.toolsHidden?'reader-tools-hidden':''} ${layoutFlags.searchVisible?'reader-search-open':''} ${detailTotalPages<=1?'reader-single-page':''}`}>
+  return <div ref={layoutRoot} className={`app-shell ${sidebarHidden?'sidebar-hidden':''} ${readerActive?'has-selected-session':''} ${readerActive&&layoutFlags.focusMode?'reader-focus':''} ${readerActive&&layoutFlags.listHidden?'reader-list-hidden':''} ${readerActive&&layoutFlags.filtersHidden?'reader-filters-hidden':''} ${readerActive&&layoutFlags.headerHidden?'reader-header-hidden':''} ${readerActive&&layoutFlags.toolsHidden?'reader-tools-hidden':''} ${detailTotalPages<=1?'reader-single-page':''}`}>
 
     {paletteOpen&&<CommandPalette registry={commandRegistry} context={keyboardContext} projects={projects} savedSearches={savedSearches}
       onClose={()=>setPaletteOpen(false)} onExecute={id=>runPaletteAction(()=>commandRegistry.execute(id,keyboardContext))}
@@ -875,18 +850,6 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
         <button className={`nav-item ${view==='projects'?'nav-active':''}`} aria-current={view==='projects'?'page':undefined} onClick={()=>{setView('projects');setMobileNav(false);}}><FileCode2 size={16}/><span>Files and Git</span></button>
       </nav>
       <div className="sidebar-scroll">
-        <section className="nav-section">
-          <div className="section-heading"><span className="section-label">Hosts</span><button className="tiny-icon" title="Manage remote hosts" aria-label="Manage remote hosts" onClick={()=>{setSettingsTab('remotes');setSettingsOpen(true);}}><Plus size={14}/></button></div>
-          <button className={`nav-item ${hostFilter==='@local'?'nav-active':''}`} aria-pressed={hostFilter==='@local'} onClick={()=>{showSessions();setHostFilter(hostFilter==='@local'?'':'@local');}}><Laptop size={15}/><span>This computer</span></button>
-          {(facets.hosts||[]).map(h=><button key={h.value} title={`Sessions from ${h.value}`} aria-pressed={hostFilter===h.value} className={`nav-item ${hostFilter===h.value?'nav-active':''}`} onClick={()=>{showSessions();setHostFilter(hostFilter===h.value?'':h.value);}}><Server size={15}/><span className="ellipsis">{h.value}</span>{navCount(h.sessions)}</button>)}
-          {!(facets.hosts||[]).length&&<button className="nav-item nav-hint" onClick={()=>{setSettingsTab('remotes');setSettingsOpen(true);}}><Plus size={15}/><span>Add an SSH host</span></button>}
-        </section>
-        <section className="nav-section">
-          <div className="section-heading"><span className="section-label">Agents</span></div>
-          {agents.map(a=><button key={a.family} aria-pressed={agentFilter===a.family} className={`nav-item ${agentFilter===a.family?'nav-active':''}`} onClick={()=>{showSessions();setAgentFilter(agentFilter===a.family?'':a.family);}}><span className={`agent-dot ${agentColors[a.family]||'gray'}`}/><span className="ellipsis">{a.product}</span>{navCount(a.sessions)}</button>)}
-          {metadataStatus('agents','Loading agents…')}
-          {metadataState.agents==='ready'&&!agents.length&&<div className="nav-empty">Refresh to discover agents</div>}
-        </section>
         <section className="nav-section">
           <div className="section-heading"><span className="section-label">Workspaces</span>{matchingProjects.length>9&&!workspaceQuery&&<button className="section-link" onClick={()=>setAllWorkspaces(!allWorkspaces)}>{allWorkspaces?'Fewer':`All ${matchingProjects.length}`}</button>}</div>
           {projects.length>6&&<label className="workspace-search"><Search size={13}/><input value={workspaceQuery} onChange={e=>setWorkspaceQuery(e.target.value)} placeholder="Find a workspace" aria-label="Search workspaces"/>{workspaceQuery&&<button type="button" aria-label="Clear workspace search" onClick={()=>setWorkspaceQuery('')}><X size={12}/></button>}</label>}
@@ -938,26 +901,29 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
         /></Suspense>
       ) : (
         <div className="content-area">
-          <header className="toolbar">
-            <button className="icon-button mobile-menu" onClick={()=>{setSidebarHidden(false);setMobileNav(true);}} aria-label="Open navigation"><Menu size={18}/></button>
-            <div className="search-wrap"><Search size={15}/><input value={query} onChange={e=>updateQuery(e.target.value)} placeholder={searchEngine==='developer'?'Words, "phrases", agent:codex, file:src/…':'Search titles, prompts, and transcripts'} aria-label="Search sessions" maxLength={4096} aria-describedby={developerSearchActive?'developer-search-help':undefined}/>{query&&<button className="clear-search" onClick={()=>updateQuery('')} aria-label="Clear search"><X size={14}/></button>}</div>
-            <button type="button" className="filter-button saved-searches-button" onClick={()=>setSavedSearchesOpen(true)}><ListFilterPlus size={14}/><span>Saved searches</span></button>
-            <div className="search-engine-switch" role="group" aria-label="Search engine">{[['developer','Developer search'],['legacy','Legacy search']].map(([value,label])=><button type="button" key={value} aria-pressed={searchEngine===value} onClick={()=>changeSearchEngine(value)}>{label}</button>)}</div>
-            <div className="toolbar-actions">
-              <button type="button" className={`filter-button ${starredOnly?'filter-has-value':''}`} onClick={()=>setStarredOnly(v=>!v)} aria-pressed={starredOnly} title="Show starred sessions"><Star size={14} fill={starredOnly?'currentColor':'none'}/><span>Starred</span></button>
-              <button type="button" className={`filter-button ${includeSubagents?'filter-has-value':''}`} onClick={()=>setIncludeSubagents(v=>!v)} aria-pressed={includeSubagents} title="Show background and subagent sessions"><Bot size={14}/><span>Show subagents</span></button>
-              <OptionFilter label="Session visibility" plural="Session visibility" icon={Archive} ariaLabel="Session visibility"
-                options={ARCHIVE_OPTIONS} anyLabel={ARCHIVE_LABELS.active} value={archiveScope==='active'?'':archiveScope}
-                onChange={value=>{setArchiveScope(value||'active');revealNarrowSessionList();}}/>
-              <DateFilter value={timeFilter} onChange={setTimeFilter}/>
-              <ModelFilter loading={metadataState.facets==='loading'} error={metadataState.facets==='error'} onRetry={loadMeta} models={facets.models} selected={modelFilters} onChange={setModelFilters}/>
-              <BranchFilter loading={metadataState.facets==='loading'} error={metadataState.facets==='error'} onRetry={loadMeta} branches={facets.branches} selected={branchFilter} onChange={setBranchFilter}/>
-              <ToolFilter loading={metadataState.facets==='loading'} error={metadataState.facets==='error'} onRetry={loadMeta} tools={facets.tools} selected={toolFilters} onChange={setToolFilters}/>
-            </div>
-          </header>
-          {(activeChips.length>0||!filterDefaults)&&<div className="active-filters" aria-label="Active filters">
+          <SessionSearchToolbar query={query} onQueryChange={updateQuery} searchEngine={searchEngine} onSearchEngineChange={changeSearchEngine}
+            onSavedSearches={()=>setSavedSearchesOpen(true)} onOpenNavigation={()=>{setSidebarHidden(false);setMobileNav(true);}}
+            starredOnly={starredOnly} onToggleStarred={()=>changeFilter(setStarredOnly)(!starredOnly)}
+            filterCount={activeChips.length-Number(starredOnly)}>
+            <OptionFilter label="Host" plural="Hosts" icon={Server} ariaLabel="Host" options={hostOptions}
+              value={hostFilter} anyLabel="All hosts" onChange={changeFilter(setHostFilter)} {...facetAvailability}/>
+            <AgentFilter agents={agents} value={agentFilter} ariaLabel="Agent"
+              onChange={changeFilter(setAgentFilter)} loading={metadataState.agents==='loading'} error={metadataState.agents==='error'} onRetry={loadMeta}/>
+            <WorkspaceFilter projects={projects} value={projectFilter} ariaLabel="Workspace"
+              onChange={changeFilter(setProjectFilter)} loading={metadataState.projects==='loading'} error={metadataState.projects==='error'} onRetry={loadMeta}/>
+            <DateFilter value={timeFilter} onChange={changeFilter(setTimeFilter)}/>
+            <ModelFilter models={facets.models} selected={modelFilters} onChange={changeFilter(setModelFilters)} {...facetAvailability}/>
+            <BranchFilter branches={facets.branches} selected={branchFilter} onChange={changeFilter(setBranchFilter)} {...facetAvailability}/>
+            <ToolFilter tools={facets.tools} selected={toolFilters} onChange={changeFilter(setToolFilters)} {...facetAvailability}/>
+            <OptionFilter label="Session visibility" plural="Session visibility" icon={Archive} ariaLabel="Session visibility"
+              options={ARCHIVE_OPTIONS} anyLabel={ARCHIVE_LABELS.active} value={archiveScope==='active'?'':archiveScope}
+              onChange={value=>{setArchiveScope(value||'active');revealNarrowSessionList();}}/>
+            <button type="button" className={`filter-button ${includeSubagents?'filter-has-value':''}`}
+              onClick={()=>changeFilter(setIncludeSubagents)(!includeSubagents)} aria-pressed={includeSubagents} title="Show background and subagent sessions"><Bot size={14}/><span>Show subagents</span></button>
+          </SessionSearchToolbar>
+          {!filterDefaults&&<div className="active-filters" aria-label="Active filters">
             {activeChips.map(c=><span className="active-chip" key={c.key} title={c.title}>{c.icon}<span>{c.label}</span><button type="button" onClick={c.clear} aria-label={`Remove filter ${c.label}`}><X size={12}/></button></span>)}
-            {!filterDefaults&&<button type="button" className="text-button" onClick={clearAllFilters}>Clear all</button>}
+            <button type="button" className="text-button" onClick={clearAllFilters}>Clear all</button>
           </div>}
           {notice&&<div className="notice" role="status"><Check size={15}/><span>{notice}</span><button onClick={()=>setNotice('')} aria-label="Dismiss"><X size={14}/></button></div>}
           {syncError&&<div className="error-strip" role="alert"><CircleHelp size={15}/><span>{syncError}</span><button onClick={()=>setSyncError('')} aria-label="Dismiss"><X size={14}/></button></div>}
@@ -990,32 +956,45 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
 
             <PanelResize layout={readingLayout} setting="listWidth" label="Session list width" className="list-resize"/>
             <section className="detail-column" aria-label="Session" tabIndex={-1}>
-              <ReadingControls layout={readingLayout} canFocus={Boolean(selected)} title={(hasSelectedDetail&&detail.session.title)||'Conversation'} onSearch={selected?()=>{readingLayout.update({searchVisible:true});focusAfterRender('[aria-label="Search this session"]');}:null}
-                onBrowse={()=>{readingLayout.update({focusMode:false,listHidden:false});navigate({selected:null,selectionExplicit:true});}}/>
-
-              {hasSelectedDetail&&<SessionSearch key={detail.session.id} sessionId={detail.session.id} onOpen={openSearchEntry}/>}
+              {!hasSelectedDetail&&selected&&<BrowseSessions onBrowse={browseSessionsFromReader}/>}
               {hasSelectedDetail?<>
-                <div className="detail-header">
-                  <div className="detail-agent-line"><span className={`agent-dot ${agentColors[detail.session.agent]||'gray'}`}/><span>{detail.session.product||familyLabel(detail.session.agent)}</span>{detail.session.host&&<span className="host-chip"><Server size={11}/>{detail.session.host}</span>}<span className="detail-sep">·</span><span>{relativeDate(detail.session.last_event_at||detail.session.started_at)}</span></div>
+                <header className="detail-header">
                   <div className="detail-title-row">
-                    <h2>{detail.session.title||'Untitled session'}</h2>
-                    <div className="detail-header-actions">
-                      <button type="button" className={`icon-button ${detail.session.starred?'is-starred':''}`} aria-pressed={Boolean(detail.session.starred)} title={detail.session.starred?'Unstar':'Star'} aria-label={detail.session.starred?'Unstar session':'Star session'} onClick={()=>toggleSessionStar(detail.session)}><Star size={15} fill={detail.session.starred?'currentColor':'none'}/></button>
-                      <button type="button" className="icon-button" title="Export this session" aria-label="Export this session" onClick={()=>{setExportScope('session');setExportOpen(true);}}><Download size={15}/></button>
-                      <button type="button" className="btn" title={detail.session.host?`Open the workspace on ${detail.session.host} with VS Code Remote-SSH`:'Open the workspace in VS Code'} onClick={openInEditor}><Code2 size={14}/><span>VS Code</span></button>
-                      <button type="button" className="btn primary" title="Resume this session in its agent CLI" onClick={openResume}><Terminal size={14}/><span>Resume</span></button>
-                      {optionalFeatures.continuationEnabled&&<button type="button" className="btn" title="Start a new session in another harness with reviewed context" onClick={()=>startContinuation()}><ArrowRight size={14}/><span>Continue in…</span></button>}
+                    <div className="detail-title-copy">
+                      <h2>{detail.session.title||'Untitled session'}</h2>
+                      <div className="detail-subline">
+                        <span><span className={`agent-dot ${agentColors[detail.session.agent]||'gray'}`}/>{detail.session.product||familyLabel(detail.session.agent)}</span>
+                        {detail.session.host&&<span className="host-chip"><Server size={11}/>{detail.session.host}</span>}
+                        <span>{relativeDate(detail.session.last_event_at||detail.session.started_at)}</span>
+                        {(detail.session.project||detail.session.cwd)&&<span title={detail.session.cwd||detail.session.project}><Folder size={13}/>{shortPath(detail.session.project||detail.session.cwd)}</span>}
+                        {detail.session.branch?.trim()&&(detail.session.project
+                          ? <button type="button" className="branch-session-button" title="Other sessions on this branch" aria-label="Other sessions on this branch" onClick={()=>setBranchSessionsId(detail.session.id)}><GitBranch size={13}/><span>{detail.session.branch}</span><ChevronDown size={11}/></button>
+                          : <span><GitBranch size={13}/>{detail.session.branch}</span>)}
+                        {Boolean(detail.session.archived)&&<span><Archive size={13}/>Archived</span>}
+                      </div>
                     </div>
+                    <ReadingControls key={detail.session.id} layout={readingLayout} onBrowse={browseSessionsFromReader}
+                      onSearch={layoutFlags.searchVisible?closeTranscriptSearch:openTranscriptSearch}
+                      primaryActions={<>
+                        <button type="button" className={`icon-button ${detail.session.starred?'is-starred':''}`} aria-pressed={Boolean(detail.session.starred)} title={detail.session.starred?'Unstar':'Star'} aria-label={detail.session.starred?'Unstar session':'Star session'} onClick={()=>toggleSessionStar(detail.session)}><Star size={15} fill={detail.session.starred?'currentColor':'none'}/></button>
+                        <button type="button" className="btn primary" title="Resume this session in its agent CLI" onClick={openResume}><Terminal size={14}/>Resume</button>
+                      </>}
+                      actions={[
+                        {label:'Open in VS Code',Icon:Code2,run:openInEditor,title:detail.session.host?`Open the workspace on ${detail.session.host} with VS Code Remote-SSH`:undefined},
+                        {label:'Export this session',Icon:Download,run:()=>{setExportScope('session');setExportOpen(true);}},
+                        ...(optionalFeatures.continuationEnabled?[{label:'Continue in...',Icon:ArrowRight,run:()=>startContinuation()}]:[]),
+                      ]}
+                      sessionDetails={<SessionReview sessionId={detail.session.id} onChange={reviewChanged} onFind={findWorkLink}
+                        onUseNote={optionalFeatures.continuationEnabled?startContinuation:undefined}>
+                        <div className="detail-subline">
+                          {(detail.session.cwd||detail.session.project)&&<span className="reader-path"><Folder size={13}/>{detail.session.cwd||detail.session.project}</span>}
+                          {detail.session.model&&<span><Sparkles size={13}/>{detail.session.model}</span>}
+                        </div>
+                        <div className="session-annotations" role="group" aria-label="Session tags">{(detail.session.tags||[]).map(tag=><button type="button" className="tag-chip removable" key={tag} disabled={annotationBusy} title={`Remove tag ${tag}`} aria-label={`Remove tag ${tag}`} onClick={()=>updateAnnotations({tags:detail.session.tags.filter(t=>t!==tag)})}>{tag}<X size={11}/></button>)}<form className="tag-form" onSubmit={e=>{e.preventDefault();if(tagDraft.trim())updateAnnotations({tags:[...(detail.session.tags||[]),tagDraft.trim()]});}}><Tag size={12}/><input value={tagDraft} onChange={e=>setTagDraft(e.target.value)} maxLength={80} placeholder="Add tag" aria-label="New session tag" disabled={annotationBusy}/></form></div>
+                      </SessionReview>}/>
                   </div>
-                  <div className="detail-subline"><span className="mono" title={detail.session.cwd||detail.session.project}><Folder size={13}/>{detail.session.cwd||shortPath(detail.session.project)}</span>
-                    {detail.session.branch?.trim()&&(detail.session.project
-                      ? <button type="button" className="branch-session-button" title="Other sessions on this branch" aria-label="Other sessions on this branch" onClick={()=>setBranchSessionsId(detail.session.id)}><GitBranch size={13}/><span>{detail.session.branch}</span><ChevronDown size={11}/></button>
-                      : <span><GitBranch size={13}/>{detail.session.branch}</span>)}
-                    {detail.session.model&&<span><Sparkles size={13}/>{detail.session.model}</span>}</div>
-                  <div className="session-annotations">{(detail.session.tags||[]).map(tag=><button type="button" className="tag-chip removable" key={tag} disabled={annotationBusy} title={`Remove tag ${tag}`} aria-label={`Remove tag ${tag}`} onClick={()=>updateAnnotations({tags:detail.session.tags.filter(t=>t!==tag)})}>{tag}<X size={11}/></button>)}<form className="tag-form" onSubmit={e=>{e.preventDefault();if(tagDraft.trim())updateAnnotations({tags:[...(detail.session.tags||[]),tagDraft.trim()]});}}><Tag size={12}/><input value={tagDraft} onChange={e=>setTagDraft(e.target.value)} maxLength={80} placeholder="Add tag" aria-label="New session tag" disabled={annotationBusy}/></form></div>
-                  <SessionReview key={detail.session.id} sessionId={detail.session.id} onChange={reviewChanged} onFind={findWorkLink}
-                    onUseNote={optionalFeatures.continuationEnabled?startContinuation:undefined}/>
-                </div>
+                </header>
+                {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
                 <div className="transcript-toolbar">
                   <div className="segmented" role="tablist" aria-label="Transcript view">
                     {[['conversation','Conversation',<MessageSquareText size={12} key="c"/>],['prompts','Prompts',<User size={12} key="p"/>],['log','Full log',<Layers3 size={12} key="l"/>]].map(([key,label,icon])=><button key={key} role="tab" aria-selected={transcriptView===key} className={`transcript-toggle ${transcriptView===key?'active':''}`} onClick={()=>setTranscriptView(key)}>{icon}{label}{key==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}</button>)}
@@ -1083,7 +1062,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       onScope={scope=>{setExportScope(scope);setExportError('');}} onFormat={changeExportFormat} onTools={setIncludeExportTools} onRaw={setIncludeRawExport}
       onStats={value=>{setIncludeStats(value);try{localStorage.setItem(storageKey('export-stats'),String(value));}catch{setExportError('Could not save the export preference.');}}}
       onSave={runExport} onStop={stopExport} onClose={closeTranscriptExport}/>}
-    {resumeOpen&&<div className="export-backdrop" onClick={e=>{if(e.target===e.currentTarget&&!resumeBusy)setResumeOpen(false);}}><div ref={resumeDialogRef} className="export-dialog resume-dialog" role="dialog" aria-modal="true" aria-labelledby="resume-title" onKeyDown={e=>{if(e.key==='Escape'&&!resumeBusy)setResumeOpen(false);}}><div className="export-heading"><h2 id="resume-title">Resume session</h2><button type="button" className="icon-button" aria-label="Close resume" disabled={resumeBusy} onClick={()=>setResumeOpen(false)}><X size={17}/></button></div>{detail&&<p className="resume-sub">{familyLabel(detail.session.agent)} · {detail.session.title||'Untitled session'}</p>}{resumeTerminals.length>0&&<ExportSelect label="Terminal" value={resumeTerminal} disabled={resumeBusy} onChange={changeResumeTerminal} options={resumeTerminals.map(t=>({value:t.id,label:t.available?t.label:`${t.label} — not installed`,disabled:!t.available}))}/>}{resumeBusy&&!resumeInfo&&<div className="export-progress-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={16}/><span>Preparing resume command…</span></div>}{resumeInfo?.displayCommand&&<pre className="resume-command">{resumeInfo.displayCommand}</pre>}{resumeInfo?.host?<p className="resume-meta">Runs on <strong>{resumeInfo.host}</strong> over SSH, in {detail?.session.cwd||'the home directory'}.</p>:resumeInfo?.cwd&&<p className="resume-meta">Working directory: {resumeInfo.cwd}{resumeInfo.cwdFallback?' (fallback)':''}</p>}{resumeInfo?.cliFound===false&&<p className="resume-meta resume-warn">Agent CLI not found. Install it or copy the command above into a terminal.</p>}{resumeInfo?.sourceExists===false&&<p className="resume-meta resume-warn">Original session file is missing; the agent may report it as not found.</p>}{(resumeInfo?.warnings||[]).map(w=><p key={w} className="resume-meta resume-warn">{w}</p>)}{resumeError&&<div className="error-strip"><CircleHelp size={15}/><span>{resumeError}</span><button onClick={()=>setResumeError('')} aria-label="Dismiss"><X size={14}/></button></div>}<div className="export-actions"><button type="button" className="btn" disabled={resumeBusy||!(resumeInfo?.displayCommand)} onClick={copyResumeCommand}>{resumeCopied?<Check size={14}/>:<Copy size={14}/>}{resumeCopied?'Copied':'Copy command'}</button><button type="button" className="btn primary" disabled={resumeBusy||!resumeInfo} onClick={launchResume}>{resumeBusy?<LoaderCircle className="spin" size={14}/>:<Terminal size={14}/>}{resumeBusy?'Working…':'Resume in terminal'}</button></div></div></div>}
+    {resumeSession&&<ResumeDialog session={resumeSession} onClose={()=>setResumeSession(null)}
+      onResume={terminal=>{setResumeSession(null);setNotice(`Resumed in ${terminal||'terminal'}.`);}}/>}
   </div>;
 }
 

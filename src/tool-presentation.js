@@ -35,6 +35,14 @@ function impossibleLargeJson(raw) {
   return first > last || (closer != null && raw[last] !== closer);
 }
 
+export function toolStatus(tool) {
+  const status = String(tool.status ?? '').toLowerCase();
+  const exit = tool.exit_code;
+  const failed = ['error', 'failed', 'failure'].includes(status) || (exit != null && exit !== 0);
+  const completed = !failed && (exit === 0 || ['completed', 'success', 'ok', 'succeeded'].includes(status));
+  return { failed, completed, exit };
+}
+
 /** Normalize indexed tool records and grouped conversation calls for display. */
 export function toolPresentation(tool) {
   const name = tool.name || tool.tool_name || 'Tool';
@@ -71,9 +79,7 @@ export function toolPresentation(tool) {
   const hasArguments = Boolean(rawArgs && rawArgs !== '{}' && rawArgs !== 'null');
   let args;
   const result = tool.result ?? tool.result_text ?? null;
-  const exit = tool.exit_code;
-  const failed = ['error', 'failed', 'failure'].includes(String(tool.status ?? '').toLowerCase()) || (exit != null && exit !== 0);
-  const completed = !failed && (exit === 0 || ['completed', 'success', 'ok', 'succeeded'].includes(String(tool.status ?? '').toLowerCase()));
+  const { failed, completed, exit } = toolStatus(tool);
   const outcome = failed ? 'Failed' : completed ? 'Completed' : tool.status ? `Recorded: ${String(tool.status).slice(0, 80)}` : result != null ? 'Output recorded' : 'Invoked';
   const shortName = name.split('__').at(-1).split('.').at(-1).toLowerCase();
   const actions = { exec_command: 'Run command', shell_command: 'Run command', run_command: 'Run command', bash: 'Run command',

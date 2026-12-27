@@ -49,10 +49,11 @@ Debian/RPM packages resolve their runtime dependencies through the package manag
 1. Open Hession to index local agent histories and their changes. **Refresh
    histories** also imports SSH copies; its menu offers full rescans. Configure
    startup refresh under **Settings → History refresh**.
-2. Add an SSH machine with **+** beside **Hosts**, then refresh. SSH must work
+2. Add an SSH machine under **Settings > Remote hosts**, then refresh. SSH must work
    without password prompts, and `rsync` must be installed on both machines.
-3. Search or filter sessions, read the conversation or full log, and use
-   **Resume** to reopen an original session or **VS Code** to open its folder.
+3. Use **Search sessions** or **Filters**, then read the conversation or full log.
+   Choose **Resume** to reopen an original session or **More > Open in VS Code**
+   to open its folder.
 
 Supported histories: Claude Code, Codex, OpenCode, Cline, Pi, Command Code,
 Muse, Hermes Agent, and Antigravity. Stars, tags, Markdown/JSON export, token

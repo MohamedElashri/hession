@@ -84,11 +84,21 @@ test('clipboard failures are reported and updated live output does not claim an 
   expect(screen.queryByText('Copy failed')).toBeNull();
 });
 
-test('code arguments retain their line breaks and failed calls stay visible in folded runs', () => {
-  const turns = buildConversation([{ id: 1, role: 'assistant', tools: Array.from({ length: 10 }, (_, id) => ({ id, tool_name: `tool-${id}`, exit_code: id === 8 ? 9 : 0 })) }]);
+test('code arguments retain line breaks and tool runs leave failures and unconfirmed results visible', () => {
+  const turns = buildConversation([{ id: 1, role: 'assistant', tools: [
+    { id: 1, tool_name: 'Finished check', status: 'completed', exit_code: 0 },
+    { id: 2, tool_name: 'Failed check', status: 'completed', exit_code: 9 },
+    { id: 3, tool_name: 'Unknown result', result_text: 'Output with unknown status' },
+    { id: 4, tool_name: 'Started check', status: 'running' },
+    { id: 5, tool_name: 'Second check', status: 'success' },
+  ] }]);
   const { container } = render(<><Conversation turns={turns} agentName="Codex"/><ToolActivity tool={{ tool_name: 'javascript', arguments_json: JSON.stringify({ code: 'const a = 1;\nreturn a;', timeout: 5 }) }} initiallyOpen/></>);
-  expect(screen.getByText('tool-8')).toBeTruthy();
-  expect(screen.queryByText('tool-7')).toBeNull();
+  const callTitles = () => [...container.querySelectorAll('.tool-list .tool-activity-title strong')].map(title => title.textContent);
+  expect(callTitles()).toEqual(['Failed check', 'Unknown result', 'Started check']);
+  const summary = screen.getByRole('button', { name: '2 completed tool calls' });
+  fireEvent.click(summary);
+  expect(callTitles()).toEqual(['Finished check', 'Failed check', 'Unknown result', 'Started check', 'Second check']);
+  expect(summary.getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByLabelText('Code text').textContent).toBe('const a = 1;\nreturn a;');
   expect(container.querySelector('.tool-failed').textContent).toContain('Failed · exit 9');
 });
@@ -98,19 +108,22 @@ test('a Unicode preview boundary never leaves a dangling surrogate', () => {
   expect(screen.getByLabelText('Output text').textContent).toBe('a'.repeat(11999));
 });
 
-test('conversation separates speakers, preserves turn anchors and folds long tool runs', () => {
+test('conversation separates speakers, preserves turn anchors and folds completed tool runs', () => {
   const turns = buildConversation([{ id: 1, role: 'user', parts: [{ kind: 'text', text: 'Please check the build.' }] },
-    { id: 2, role: 'assistant', parts: [{ kind: 'text', text: 'I will inspect the build.' }], tools: Array.from({ length: 9 }, (_, id) => ({ id, tool_name: `tool-${id}`, result_text: 'ok' })) },
+    { id: 2, role: 'assistant', parts: [{ kind: 'text', text: 'I will inspect the build.' }], tools: Array.from({ length: 9 }, (_, id) => ({ id, tool_name: `tool-${id}`, status: 'completed', result_text: 'ok' })) },
     { id: 3, role: 'assistant', parts: [{ kind: 'text', text: 'The build passed.' }] }]);
   const { container } = render(<Conversation turns={turns} agentName="Codex" agentColor="blue"/>);
   expect(screen.getByRole('article', { name: 'Your message' })).toBeTruthy();
   expect(screen.getByRole('article', { name: 'Codex response' })).toBeTruthy();
   expect(screen.getByText('Agent')).toBeTruthy();
   expect(container.querySelector('#turn-1')).toBeTruthy();
-  expect(container.querySelectorAll('.tool-activity')).toHaveLength(4);
-  fireEvent.click(screen.getByRole('button', { name: 'Show 5 more tool calls' }));
+  expect(container.querySelectorAll('.tool-activity')).toHaveLength(0);
+  const summary = screen.getByRole('button', { name: '9 completed tool calls' });
+  fireEvent.click(summary);
   expect(container.querySelectorAll('.tool-activity')).toHaveLength(9);
   expect(screen.getByText('The build passed.')).toBeTruthy();
+  fireEvent.click(summary);
+  expect(container.querySelectorAll('.tool-activity')).toHaveLength(0);
 });
 
 test('deeply nested tool input falls back to the original JSON and copies it exactly', async () => {

@@ -66,10 +66,10 @@ test('a 126-page transcript opens either end and jumps to a numbered page with o
   });
   render(boot.tree);
   await screen.findByText('Reply from page 1');
-  const last = transcriptPages().getByRole('button', { name: 'Last transcript page' });
+  const last = transcriptPages().getByRole('button', { name: 'Jump to latest' });
   await user.click(last);
   expect(document.activeElement).toBe(last);
-  expect(transcriptPages().getByRole('button', { name: 'Last transcript page' })).toBe(last);
+  expect(transcriptPages().getByRole('button', { name: 'Jump to latest' })).toBe(last);
   expect(last.getAttribute('aria-disabled')).toBe('true');
   await user.click(last);
   finishLast();
@@ -86,7 +86,7 @@ test('a 126-page transcript opens either end and jumps to a numbered page with o
     .toEqual(['1', 'last', '125', '73', '1']);
 });
 
-test('Last reaches the end from a numbered final page and can be used again', async () => {
+test('Jump to latest reaches the end of Full log from a numbered final page and can be used again', async () => {
   const user = userEvent.setup();
   const handler = api.getMockImplementation();
   api.mockImplementation(async (command, args) => {
@@ -97,6 +97,7 @@ test('Last reaches the end from a numbered final page and can be used again', as
   });
   render(boot.tree);
   await screen.findByRole('heading', { name: 'First session' });
+  await user.click(screen.getByRole('tab', { name: 'Full log' }));
   await user.type(transcriptPages().getByRole('textbox', { name: 'Transcript page number' }), '10');
   await user.click(transcriptPages().getByRole('button', { name: 'Go to transcript page' }));
   await transcriptPages().findByText('Page 10 of 10');
@@ -104,12 +105,13 @@ test('Last reaches the end from a numbered final page and can be used again', as
   const transcript = screen.getByRole('region', { name: 'Transcript' });
   Object.defineProperty(transcript, 'scrollHeight', { value: 750 });
   transcript.scrollTop = 20;
-  const last = transcriptPages().getByRole('button', { name: 'Last transcript page' });
+  const last = transcriptPages().getByRole('button', { name: 'Jump to latest' });
   await user.click(last);
   await waitFor(() => expect(api.mock.calls).toContainEqual(
     ['get_session', { id: '1', limit: '100', page: 'last' }],
   ));
   await waitFor(() => expect(transcript.scrollTop).toBe(750));
+  expect(screen.getByRole('tab', { name: 'Full log' }).getAttribute('aria-selected')).toBe('true');
 
   transcript.scrollTop = 10;
   await user.click(last);
@@ -149,6 +151,8 @@ test('subagents are hidden by default and the toolbar includes them in both sear
   render(boot.tree);
   await screen.findByRole('heading', { name: 'First session' });
   expect(api.mock.calls).toContainEqual(['search_sessions', expect.objectContaining({ includeSubagents: false })]);
+  expect(screen.queryByRole('button', { name: 'Show subagents' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Filters', exact: true }));
   const toggle = screen.getByRole('button', { name: 'Show subagents' });
   expect(toggle.getAttribute('aria-pressed')).toBe('false');
   expect(screen.queryByText(helper.title)).toBeNull();
@@ -374,6 +378,27 @@ test('file evidence opens its source session and true transcript page despite ga
   expect(new URL(window.location.href).searchParams.get('session')).toBe('2');
 }, 15000);
 
+test('session search opens on demand and Escape returns focus to the search button', async () => {
+  const user = userEvent.setup();
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'First session' });
+  const toggle = screen.getByRole('button', { name: 'Search conversation' });
+  expect(screen.queryByRole('searchbox', { name: 'Search this session' })).toBeNull();
+  await user.click(toggle);
+  const search = screen.getByRole('searchbox', { name: 'Search this session' });
+  await waitFor(() => expect(document.activeElement).toBe(search));
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('searchbox', { name: 'Search this session' })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(toggle));
+
+  await user.click(screen.getByRole('button', { name: 'Focus mode' }));
+  await user.keyboard('{Control>}f{/Control}');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search this session' })));
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('searchbox', { name: 'Search this session' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Exit focus' })).toBeTruthy();
+});
+
 test('focus mode restores the surrounding layout and keeps the same transcript and page', async () => {
   const user = userEvent.setup();
   render(boot.tree);
@@ -406,7 +431,8 @@ test('layout controls persist widths, keyboard resize panels, and preserve readi
   const separator = screen.getByRole('separator', { name: 'Session list width' });
   fireEvent.keyDown(separator, { key: 'ArrowRight', shiftKey: true });
   expect(document.querySelector('.app-shell').style.getPropertyValue('--list-w')).toBe('410px');
-  await user.click(screen.getByLabelText('Reading layout'));
+  await user.click(screen.getByLabelText('More session actions'));
+  await user.click(screen.getByText('Reading layout'));
   await user.click(screen.getByRole('checkbox', { name: 'Hide session details' }));
   await user.click(screen.getByRole('checkbox', { name: 'Use available reading width' }));
   expect(document.querySelector('.app-shell').style.getPropertyValue('--reading-w')).toBe('none');
@@ -467,7 +493,7 @@ test('a library update during a pending Last page read refreshes that page once 
   });
   render(boot.tree);
   await screen.findByRole('heading', { name: 'First session' });
-  await user.click(transcriptPages().getByRole('button', { name: 'Last transcript page' }));
+  await user.click(transcriptPages().getByRole('button', { name: 'Jump to latest' }));
   await waitFor(() => expect(finishLast).toBeDefined());
   await user.click(screen.getByRole('button', { name: 'Settings' }));
   await user.click(await screen.findByRole('tab', { name: 'Private sync' }));

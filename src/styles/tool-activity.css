@@ -6,6 +6,11 @@
 .tool-activity-head:hover { background: var(--hover); }
 .tool-chevron { flex: none; color: var(--text-2); transition: transform .15s var(--ease); }
 .tool-activity[open] > summary .tool-chevron { transform: rotate(90deg); }
+.tool-list-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 3px 8px; border-radius: var(--radius-sm); color: var(--text-2); font-size: var(--text-sm); }
+.tool-list-toggle:hover { background: var(--hover); color: var(--text); }
+.tool-list-toggle[aria-expanded="true"] .tool-chevron { transform: rotate(90deg); }
+.tool-list-calls:empty { display: none; }
+.tool-list-toggle + .tool-list-calls:not(:empty) { margin-top: 8px; }
 .tool-activity-icon { display: grid; place-items: center; width: 28px; height: 28px; color: var(--warning); background: var(--warning-soft); border-radius: 6px; }
 .tool-failed > summary .tool-activity-icon { color: var(--danger); background: var(--danger-soft); }
 .tool-activity-description { min-width: 0; }

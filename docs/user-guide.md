@@ -31,7 +31,7 @@ other adapters use a safe rebuild. Deleted saved histories stay excluded from
 automatic imports; **Refresh histories** or **Full rescan** can import native
 sources again. Removing saved history never deletes native agent files.
 
-To add a remote machine, open **Settings → Remote hosts** (or **+** beside **Hosts**), select an SSH suggestion
+To add a remote machine, open **Settings > Remote hosts**, select an SSH suggestion
 or enter an alias or `user@host`, then **Test** and refresh. Both machines need
 `rsync`; this computer needs `ssh` and a login that works without prompts:
 
@@ -44,6 +44,9 @@ history stays available while a host is offline or removes its original files.
 
 ## Find and read sessions
 
+- Use **Search sessions** for a text query, **Starred** to see starred sessions,
+  or **Filters** to narrow by host, agent, workspace, date, model, branch, tool,
+  or session visibility. Remove individual filters using the chips below search.
 - **Developer search** uses AND between words, quoted phrases, uppercase OR,
   and `-exclusions`. Filters include `agent:`, `project:`, `file:`, `tool:`,
   `branch:`, `host:`, `after:`, `before:` and `has:errors`. Quote field values
@@ -54,23 +57,24 @@ history stays available while a host is offline or removes its original files.
 - Developer results rank by relevance. Choose **Sessions** to find words across
   a session, or **Messages** to require text terms in the same entry. Open a
   result to jump to its matching entry in **Full log**. Metadata-only matches
-  open the session. Sidebar and toolbar filters, stars, and tags still apply.
+  open the session. Filters, stars, and tags still apply.
   If the library changes between pages, use **Restart search** for fresh results.
-- **Legacy search** preserves the earlier prefix and any-word matching over
+- Choose **Search options > Legacy search** for prefix and any-word matching over
   transcripts, titles, and workspace paths, with its existing sort choices.
   It is also available in the browser preview; developer search needs the
-  desktop SQLite service. **Query syntax** beside developer results provides help.
+  desktop SQLite service. **Search options > Query syntax** provides help.
 - Background sessions (including Codex approval reviews and Claude/OpenCode
   subagents) are hidden from the session list and its searches by default. Turn on
-  **Show subagents** in the toolbar to include them. Their transcripts are kept;
+  **Show subagents** under **Filters** to include them. Their transcripts are kept;
   full-library exports still include all sessions.
-- **Search this session** searches the complete history, including tool inputs
-  and output. Open a result to jump to it in **Full log**; Escape clears results.
+- Use the conversation's search button or **Cmd/Ctrl+F** to search the complete
+  session, including tool inputs and output. Open a result to jump to it in
+  **Full log**. Escape closes the search.
 - **Conversation** groups prompts, replies, and tools. Expand tool calls,
   thinking, pasted context, and long messages as needed. Your messages have a
-  tinted **You** card; replies have an **Agent** marker. **Tool activity** uses
-  separate cards with the tool name and recorded outcome. Failed calls remain
-  visible when long tool runs are folded.
+  tinted **You** card and replies have an **Agent** marker. Expand the tool
+  activity summary to see completed calls in order. Failed calls and other
+  recorded outcomes have their own cards.
 - Tool cards separate **Command** or **Code**, **All arguments**, and **Output**.
   **Wrap lines** switches between wrapped lines and horizontal scrolling. **Copy**
   copies the complete panel text, including text outside a large-content preview.
@@ -82,21 +86,26 @@ history stays available while a host is offline or removes its original files.
   uncolored; large blocks and unusually long lines use plain text to keep reading
   responsive. Highlighting runs locally and preserves the exact text used by Copy.
 - **Prompts** lists prompts on the current page. **Full log** includes events
-  and role filters. Long histories use pages of 100 entries. Use **First** or
-  **Last** to jump to either end, or enter a page number and choose **Go**.
+  and role filters. Long histories use pages of 100 entries. Use **First** to
+  return to the start, **Jump to latest** to reach the newest entry, or enter
+  a page number and choose **Go**.
 - Hession uses the title recorded by the agent when one is available. For
   sessions without a recorded title, it uses the first prompt. Codex histories
   from SSH hosts use names from the mirrored session index.
-- Star sessions or add tags above the transcript. Multiple selected tags require
-  every tag. **Export** saves a session, filtered results, or the whole library
-  as Markdown or JSON, optionally with statistics. Filtered transcript exports
+- Star a session above the transcript or add tags via **More > Session details**.
+  Multiple selected tags require every tag. Use **More > Export this session**
+  or the download button above the list to export as Markdown or JSON,
+  optionally with statistics. Filtered transcript exports
   use Legacy search; developer queries support selected-session or whole-library
   exports until shared project export selection is available.
+- Choose **Resume** to review where the session will reopen. **Options** lets
+  you choose a terminal or copy the exact command. **Resume in terminal**
+  launches the original agent session.
 
 ### Return to a search or message
 
 - **Saved searches** stores the query, search mode, sorting, and filters on this
-  device. Open it from the search toolbar or the command palette. Run a saved
+  device. Open it from **Search options** or the command palette. Run a saved
   search by name, or edit its name and optionally replace its filters with the
   current search. Each run searches the current library.
 - Press **Space** on a focused session result, or choose its **Quick Look**
@@ -111,7 +120,7 @@ history stays available while a host is offline or removes its original files.
 
 ### Organize sessions
 
-- Open **Session details** above the transcript to save a note, attach a
+- Open **More > Session details** to save a note, attach a
   work link, or archive the session. Work links support GitHub.com pull
   requests and issues and GitLab merge requests and issues. Paste the HTTPS
   URL into session search or choose **Find sessions linked to this URL** to
@@ -120,7 +129,7 @@ history stays available while a host is offline or removes its original files.
 - If continuation is enabled, **Use note in handoff** puts your note into the
   editable handoff preview for review.
 - **Archive session** removes the session from the default list. Use
-  **Session visibility** to include archived sessions or view only archived
+  **Filters > Session visibility** to include archived sessions or view only archived
   sessions. Open an archived session and choose **Restore session** to return
   it to the active list.
 - Select the recorded branch below a session title to find other sessions on
@@ -135,7 +144,7 @@ the session history and its supported metadata as described in
 
 ### Export a transcript as offline HTML
 
-Choose **Export this session** and set **Format** to **Offline HTML**. The
+Choose **More > Export this session** and set **Format** to **Offline HTML**. The
 file opens directly in a browser and masks common secret patterns and absolute
 paths. It includes prompts and replies by default. Select **Include tool
 commands, arguments and output** to include collapsible tool activity. Review
@@ -179,7 +188,7 @@ view controls collapse around the conversation. **Exit focus** or **Escape**
 restores your layout. Transcript pagination and conversation search remain
 available. Focus mode keeps your current transcript page and scroll position.
 
-Choose **Layout** beside the focus button to hide individual panels and bars,
+Choose **More > Reading layout** to hide individual panels and bars,
 change navigation/list/reading widths, or use all available reading width. Drag
 the dividers beside navigation and the session list to resize them. Focus a
 divider with Tab and use **Left/Right** for 10 px steps, **Shift+Left/Right** for
@@ -290,13 +299,13 @@ portable reading format and cannot replace a SQLite backup for restoration.
 
 | Action | Result |
 | --- | --- |
-| **Resume** | Reopens the original session in its own CLI and folder, locally or over SSH. Use **Copy command** if you prefer your terminal. |
-| **VS Code** | Opens the recorded local folder or an SSH workspace through Remote-SSH. Install the `code` shell command and, for remote folders, the extension. |
-| **Continue in…** | Starts a new Claude Code or Codex session from reviewed context. Enable **Settings → Continuation** first; see [Continuation](#cross-harness-continuation). |
+| **Resume** | Reopens the original session in its own CLI and folder, locally or over SSH. Use **Options > Copy command** if you prefer your terminal. |
+| **More > Open in VS Code** | Opens the recorded local folder or an SSH workspace through Remote-SSH. Install the `code` shell command and, for remote folders, the extension. |
+| **More > Continue in...** | Starts a new Claude Code or Codex session from reviewed context. Enable **Settings > Continuation** first. See [Continuation](#cross-harness-continuation). |
 
 The destination CLI must be installed and signed in. Cline editor-extension
 histories resume through **Cline → History** in the editor. Synced library
-copies use **Continue in…**; they are not native harness sessions.
+copies can start a new session through **More > Continue in...**.
 
 ## Private device sync
 
@@ -334,7 +343,7 @@ On another device:
 
 The invitation grants relay access; the recovery key decrypts history and never
 reaches the relay. Downloaded histories appear only in Hession; use the separate
-**Continue in…** opt-in to start work from them.
+**Continue in...** opt-in to start work from them.
 
 ### Scope and controls
 
@@ -381,7 +390,7 @@ a handoff never moves or stops a running agent or rewrites native history.
    matching checkout locally. Hession does not clone/copy project files.
 2. Refresh histories, enable **Settings → Continuation**, and choose a terminal
    under **Settings → Terminal**.
-3. Open a session, choose **Continue in…**, and select the destination and
+3. Open a session, choose **More > Continue in...**, and select the destination and
    workspace. SSH/synced sources require an explicit local folder.
 4. Add an optional note. Tool inputs/results are excluded by default; include
    them only if needed and review them for secrets.
