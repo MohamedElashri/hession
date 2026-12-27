@@ -112,6 +112,11 @@ history stays available while a host is offline or removes its original files.
   button, to see the first recorded prompt and latest recorded agent reply.
   **Escape** closes the preview and returns focus to the result. Choose
   **Open session** to open the full transcript.
+- In an open session, choose **More > Catch up** or use **Catch up** in the
+  Conversation toolbar to read the first recorded prompt and latest recorded
+  agent reply together. Each **Open in Full log** button jumps to its original
+  message. If the transcript changes before you jump, reopen **Catch up** for
+  an updated preview.
 - Use the bookmark icon beside a message and optionally give it a label.
   **Message bookmarks** in the sidebar and command palette opens the saved
   list. Select a bookmark to jump to its message in **Full log**. You can edit
@@ -120,15 +125,16 @@ history stays available while a host is offline or removes its original files.
 
 ### Organize sessions
 
-- Open **More > Session details** to save a note, attach a
-  work link, or archive the session. Work links support GitHub.com pull
-  requests and issues and GitLab merge requests and issues. Paste the HTTPS
-  URL into session search or choose **Find sessions linked to this URL** to
-  find all sessions with that attachment. Select the link itself to open it
-  in your browser.
+- Open **More > Session details** to read the saved note, browse linked work,
+  manage tags, or copy the recorded path. Choose **Add note** or **Edit note**
+  to make changes, then **Save note**.
+- Choose **Add link** to attach a GitHub pull request or issue, or a GitLab
+  merge request or issue. Select the saved link by its repository and number
+  to open it in your browser. Paste the original HTTPS URL into session search
+  or use the link's search button to find sessions with that attachment.
 - If continuation is enabled, **Use note in handoff** puts your note into the
   editable handoff preview for review.
-- **Archive session** removes the session from the default list. Use
+- **Archive session** at the bottom of the dialog removes the session from the default list. Use
   **Filters > Session visibility** to include archived sessions or view only archived
   sessions. Open an archived session and choose **Restore session** to return
   it to the active list.

@@ -33,7 +33,7 @@ export function PanelResize({ layout, setting, label, className = '' }) {
     }}/>;
 }
 
-export default function ReadingControls({ layout, onSearch, onBrowse, primaryActions, actions, sessionDetails }) {
+export default function ReadingControls({ layout, onSearch, onBrowse, primaryActions, actions }) {
   const settings = useSyncExternalStore(layout.subscribe, layout.getSnapshot);
   const menu = useRef(null);
   const more = useRef(null);
@@ -68,7 +68,6 @@ export default function ReadingControls({ layout, onSearch, onBrowse, primaryAct
         <div className="reader-more-actions">
           {actions.map(({ label, Icon, run, title }) =>
             <button type="button" className="reader-menu-item" key={label} title={title} onClick={() => { closeMore(); run(); }}><Icon size={15}/>{label}</button>)}
-          {sessionDetails}
         </div>
         <details className="reader-layout-menu">
           <summary className="reader-menu-item"><SlidersHorizontal size={15}/>Reading layout</summary>

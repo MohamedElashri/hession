@@ -14,7 +14,8 @@
 .reader-focus .sidebar-reopen, .reader-focus .toolbar, .reader-focus .active-filters, .reader-focus .metadata-indicators,
 .reader-filters-hidden .toolbar, .reader-filters-hidden .active-filters, .reader-filters-hidden .metadata-indicators,
 :is(.reader-focus, .reader-header-hidden) :is(.detail-title-copy .detail-subline, .reader-primary-actions, .reader-more-actions) { display: none; }
-.reader-focus .transcript-toolbar > .segmented, .reader-tools-hidden .transcript-toolbar > .segmented { display: none; }
+.reader-focus .transcript-toolbar > .segmented, .reader-tools-hidden .transcript-toolbar > .segmented,
+:is(.reader-focus, .reader-tools-hidden) .catch-up-button { display: none; }
 .reader-focus.reader-single-page .transcript-toolbar, .reader-tools-hidden.reader-single-page .transcript-toolbar { display: none; }
 .reader-focus .transcript-toolbar, .reader-tools-hidden .transcript-toolbar { justify-content: flex-end; padding-top: 4px; padding-bottom: 4px; }
 .turn, .transcript-entry, .prompt-index, .transcript-end { max-width: var(--reading-w, 860px); }
@@ -36,11 +37,7 @@
 .reader-menu-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border-radius: var(--radius-sm); color: var(--text-2); text-align: left; cursor: pointer; }
 .reader-menu-item:hover { color: var(--text); background: var(--hover); }
 .reader-menu-item[aria-expanded="true"], .reader-layout-menu[open] > summary { color: var(--accent-text); background: var(--accent-soft); }
-.reader-more-panel .session-review { margin-top: 0; }
-.reader-more-panel .session-review-fields { max-height: none; overflow: visible; }
-.reader-more-panel .session-review-fields .tag-form { display: inline-flex; align-items: center; }
-.reader-more-panel .tag-form input { width: 70px; padding: 0; border: 0; background: none; font-size: var(--text-xs); }
-.reader-path { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.catch-up-button { white-space: nowrap; }
 .reading-layout-options { display: grid; gap: 10px; padding: 8px; }
 .reader-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .reader-width { display: flex; flex-direction: column; gap: 4px; }

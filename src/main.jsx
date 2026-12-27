@@ -13,10 +13,10 @@ import SessionSearchToolbar from './components/SessionSearchToolbar.jsx';
 import MessageBookmarks, { MessageBookmarkButton } from './components/MessageBookmarks.jsx';
 import OptionFilter from './components/OptionFilter.jsx';
 import {
-  Archive, ArrowRight, Bookmark, Bot, Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Code2,
+  Archive, ArrowRight, Bookmark, BookOpen, Bot, Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Code2,
   Copy, Download, FileCode2, Folder, GitBranch, Laptop, Layers3,
   LoaderCircle, Menu, MessageSquareText, PanelLeftClose, RefreshCw, Search,
-  Server, Sparkles, Square, Star, Tag, Terminal, TrendingUp, User, X,
+  Server, Sparkles, Square, Star, StickyNote, Tag, Terminal, TrendingUp, User, X,
 } from 'lucide-react';
 import { api, hasTauriRuntime } from './api.js';
 import { save } from '@tauri-apps/plugin-dialog';
@@ -105,6 +105,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [savedSearchesOpen,setSavedSearchesOpen]=useState(false);
   const [savedSearchRun,setSavedSearchRun]=useState(0);
   const [quickLookId,setQuickLookId]=useState(null);
+  const [readerDialog,setReaderDialog]=useState(null);
   const [branchSessionsId,setBranchSessionsId]=useState(null);
   const [sourceJump,setSourceJump]=useState(null),[searchRevision,setSearchRevision]=useState(0);
   const [query,setQuery]=useState(''),[agentFilter,setAgentFilter]=useState(''),[projectFilter,setProjectFilter]=useState('');
@@ -114,7 +115,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [archiveScope,setArchiveScope]=useState('active');
   const [reviewRevision,setReviewRevision]=useState(0);
   const [includeSubagents,setIncludeSubagents]=useState(false);
-  const [tagDraft,setTagDraft]=useState(''),[annotationBusy,setAnnotationBusy]=useState(false);
+  const [annotationBusy,setAnnotationBusy]=useState(false);
   const [exportOpen,setExportOpen]=useState(false),[exportScope,setExportScope]=useState('filtered'),[exportFormat,setExportFormat]=useState('markdown'),[exportBusy,setExportBusy]=useState(false);
   const [exportProgress,setExportProgress]=useState({phase:'',done:0,total:0}),[exportStopping,setExportStopping]=useState(false);
   const [includeExportTools,setIncludeExportTools]=useState(false),[exportError,setExportError]=useState('');
@@ -206,8 +207,9 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     setEntryRead(null);
     setContinuationOpen(false);
     setResumeSession(null);
+    setReaderDialog(null);
     const target=sourceJump&&String(sourceJump.sessionId)===String(selected)?sourceJump:null;
-    setSearchTarget(target?{entryId:target.entryId,sessionToken:target.sessionToken}:null);setCollapsedEntries(new Set());setDetailPage(target?Math.floor(target.position/DETAIL_PAGE_SIZE)+1:1);setTagDraft('');
+    setSearchTarget(target?{entryId:target.entryId,sessionToken:target.sessionToken}:null);setCollapsedEntries(new Set());setDetailPage(target?Math.floor(target.position/DETAIL_PAGE_SIZE)+1:1);
   }
   // Back to the first page whenever the filters change.
   const developerSearchActive=searchEngine==='developer'&&Boolean(query.trim());
@@ -246,6 +248,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       pageScroll.current=null;
       if(readingLayout.getVisibility().searchVisible)readingLayout.update({searchVisible:false},{persist:false});
       setDetailPage(1);setDetail(null);setDetailError('');
+      setReaderDialog(null);
       setNavigation(next);
       setMobileNav(false);setSortOpen(false);setSyncMenuOpen(false);
     };
@@ -317,10 +320,12 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     finally{if(requestId===sessionRequest.current)setLoading(false);}
   },[includeSubagents,query,developerSearchActive,hostFilter,agentFilter,projectFilter,modelFilters,branchFilter,toolFilters,timeFilter,sortOrder,starredOnly,tagFilters,archiveScope,page,navigate]);
 
-  const reviewChanged=(id,action)=>{
+  const reviewChanged=(id,action,updated)=>{
     if(action==='note') return;
-    if(action==='archive'&&String(navigationRef.current.selected)===String(id)){
-      navigate({selectionExplicit:true},{replace:true});
+    if(action==='archive'){
+      setDetail(current=>String(current?.session.id)===String(id)
+        ?{...current,session:{...current.session,archived:updated.archived}}:current);
+      if(String(navigationRef.current.selected)===String(id))navigate({selectionExplicit:true},{replace:true});
     }
     setReviewRevision(value=>value+1);
   };
@@ -421,16 +426,17 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     await refreshQueue.request().catch(()=>{});
   };
 
-  const updateAnnotations=async(patch)=>{
-    if(!detail||annotationBusy)return;
+  const updateSessionTags=async(tags)=>{
+    if(!detail||annotationBusy)return false;
     const id=detail.session.id;
     setAnnotationBusy(true);
     try{
-      const updated=await api('update_session_annotations',{id,...patch});
+      const updated=await api('update_session_annotations',{id,tags});
       setDetail(current=>current?.session.id===id?{...current,session:{...current.session,...updated}}:current);
-      setTagDraft('');setSearchRevision(value=>value+1);
+      setSearchRevision(value=>value+1);
       await Promise.all([loadSessions({silent:true}),loadMeta({silent:true})]);
-    }catch(e){setNotice(e.message);}finally{setAnnotationBusy(false);}
+      return true;
+    }catch(e){setNotice(e.message);return false;}finally{setAnnotationBusy(false);}
   };
   const toggleSessionStar=async(session)=>{
     const id=session.id;
@@ -788,6 +794,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     {id:'transcript.previous',title:'Previous transcript page',disabled:()=>sessionUnavailable()||(detailSafePage<=1?'Already on the first page.':null),run:()=>gotoDetailPage(detailSafePage-1)},
     {id:'transcript.next',title:'Next transcript page',disabled:()=>sessionUnavailable()||(detailSafePage>=detailTotalPages?'Already on the last page.':null),run:()=>gotoDetailPage(detailSafePage+1)},
     {id:'transcript.last',title:'Last transcript page',disabled:()=>sessionUnavailable()||(detailTotalPages===1?'This transcript has one page.':null),run:()=>gotoDetailPage('last')},
+    {id:'session.catch-up',title:'Catch up on the selected session',disabled:sessionUnavailable,run:()=>setReaderDialog('catch-up')},
     {id:'session.star',title:detail?.session.starred?'Unstar selected session':'Star selected session',disabled:()=>sessionUnavailable()||(starPending.has(detail?.session.id)?'Saving bookmark…':null),run:()=>toggleSessionStar(detail.session)},
     {id:'export.open',title:'Export sessions',disabled:()=>exportBusy?'An export is already running.':null,run:()=>setExportOpen(true)},
     {id:'session.resume',title:'Resume selected session',disabled:sessionUnavailable,run:openResume},
@@ -821,6 +828,13 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       onProject={project=>runPaletteAction(()=>{showSessions();setProjectFilter(project.path);focusAfterRender('[aria-label="Search sessions"]');})}/>}
     {savedSearchesOpen&&<SavedSearches searches={savedSearches} current={currentSearch()} onChange={updateSavedSearches} onRun={runSavedSearch} onClose={()=>setSavedSearchesOpen(false)}/>}
     {quickLookId!=null&&<QuickLook key={quickLookId} sessionId={quickLookId} onOpen={openPreviewedSession} onClose={()=>setQuickLookId(null)}/>}
+    {readerActive&&hasSelectedDetail&&readerDialog==='catch-up'&&
+      <QuickLook key={`catch-up-${selected}`} sessionId={selected} title="Catch up" onClose={()=>setReaderDialog(null)}
+        onOpenMessage={target=>{setReaderDialog(null);openSessionSource(selected,target);focusAfterRender('.transcript-scroll');}}/>}
+    {readerActive&&hasSelectedDetail&&readerDialog==='details'&&
+      <SessionReview session={detail.session} onClose={()=>setReaderDialog(null)} onChange={reviewChanged}
+        onFind={url=>{setReaderDialog(null);findWorkLink(url);}} onChangeTags={updateSessionTags} annotationBusy={annotationBusy}
+        onUseNote={optionalFeatures.continuationEnabled?note=>{setReaderDialog(null);startContinuation(note);}:undefined}/>}
     {branchSessionsId!=null&&<BranchSessions key={branchSessionsId} sessionId={branchSessionsId} includeSubagents={includeSubagents} onOpen={openPreviewedSession} onClose={()=>setBranchSessionsId(null)}/>}
     {shortcutsOpen&&<ShortcutHelp registry={commandRegistry} context={keyboardContext} onClose={()=>setShortcutsOpen(false)}/>}
     {messageBookmarks&&<MessageBookmarks entry={messageBookmarks.entry} onClose={()=>setMessageBookmarks(null)}
@@ -980,25 +994,20 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                         <button type="button" className="btn primary" title="Resume this session in its agent CLI" onClick={openResume}><Terminal size={14}/>Resume</button>
                       </>}
                       actions={[
+                        {label:'Session details',Icon:StickyNote,run:()=>setReaderDialog('details')},
+                        {label:'Catch up',Icon:BookOpen,run:()=>setReaderDialog('catch-up')},
                         {label:'Open in VS Code',Icon:Code2,run:openInEditor,title:detail.session.host?`Open the workspace on ${detail.session.host} with VS Code Remote-SSH`:undefined},
                         {label:'Export this session',Icon:Download,run:()=>{setExportScope('session');setExportOpen(true);}},
                         ...(optionalFeatures.continuationEnabled?[{label:'Continue in...',Icon:ArrowRight,run:()=>startContinuation()}]:[]),
-                      ]}
-                      sessionDetails={<SessionReview sessionId={detail.session.id} onChange={reviewChanged} onFind={findWorkLink}
-                        onUseNote={optionalFeatures.continuationEnabled?startContinuation:undefined}>
-                        <div className="detail-subline">
-                          {(detail.session.cwd||detail.session.project)&&<span className="reader-path"><Folder size={13}/>{detail.session.cwd||detail.session.project}</span>}
-                          {detail.session.model&&<span><Sparkles size={13}/>{detail.session.model}</span>}
-                        </div>
-                        <div className="session-annotations" role="group" aria-label="Session tags">{(detail.session.tags||[]).map(tag=><button type="button" className="tag-chip removable" key={tag} disabled={annotationBusy} title={`Remove tag ${tag}`} aria-label={`Remove tag ${tag}`} onClick={()=>updateAnnotations({tags:detail.session.tags.filter(t=>t!==tag)})}>{tag}<X size={11}/></button>)}<form className="tag-form" onSubmit={e=>{e.preventDefault();if(tagDraft.trim())updateAnnotations({tags:[...(detail.session.tags||[]),tagDraft.trim()]});}}><Tag size={12}/><input value={tagDraft} onChange={e=>setTagDraft(e.target.value)} maxLength={80} placeholder="Add tag" aria-label="New session tag" disabled={annotationBusy}/></form></div>
-                      </SessionReview>}/>
+                      ]}/>
                   </div>
                 </header>
                 {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
-                <div className="transcript-toolbar">
+                <div className="transcript-toolbar" role="group" aria-label="Transcript controls">
                   <div className="segmented" role="tablist" aria-label="Transcript view">
                     {[['conversation','Conversation',<MessageSquareText size={12} key="c"/>],['prompts','Prompts',<User size={12} key="p"/>],['log','Full log',<Layers3 size={12} key="l"/>]].map(([key,label,icon])=><button key={key} role="tab" aria-selected={transcriptView===key} className={`transcript-toggle ${transcriptView===key?'active':''}`} onClick={()=>setTranscriptView(key)}>{icon}{label}{key==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}</button>)}
                   </div>
+                  {transcriptView==='conversation'&&<button type="button" className="text-button catch-up-button" aria-haspopup="dialog" onClick={()=>setReaderDialog('catch-up')}><BookOpen size={14}/>Catch up</button>}
                   {transcriptView==='log'&&<div className="transcript-filters segmented" role="group" aria-label="Filter transcript entries">
                     {[['all','All',null],['user','You',<User size={12} key="u"/>],['assistant','Agent',<Bot size={12} key="a"/>],['tool','Tools',<Terminal size={12} key="t"/>],['event','Events',<Layers3 size={12} key="e"/>]].map(([key,label,icon])=><button key={key} className={`transcript-toggle ${entryFilter===key?'active':''}`} aria-pressed={entryFilter===key} onClick={()=>setEntryFilter(c=>key==='all'||c===key?'all':key)}>{icon}{label}<b>{entryCounts[key]}</b></button>)}
                   </div>}

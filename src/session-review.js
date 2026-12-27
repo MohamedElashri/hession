@@ -21,3 +21,14 @@ export function normalizeWorkLink(value) {
   const id = number.replace(/^0+/, '');
   return id && (github || gitlab) ? `https://${host}${github ? path.toLowerCase() : path}/${id}` : null;
 }
+
+export function workLinkLabel(value) {
+  const link = normalizeWorkLink(value);
+  if (!link) return value;
+  const [, , host, ...segments] = link.split('/');
+  const number = segments.pop();
+  const kind = segments.pop();
+  if (host !== 'github.com') segments.pop();
+  const label = { pull: 'PR', merge_requests: 'MR', issues: 'issue' }[kind];
+  return `${segments.join('/')} ${label} #${number}`;
+}

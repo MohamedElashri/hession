@@ -1,16 +1,90 @@
-.session-review { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-top: .55rem; }
-.session-archived-label, .session-note-summary { display: inline-flex; align-items: center; gap: .35rem; min-width: 0; color: var(--text-2); }
-.session-note-summary { display: block; max-width: min(60%, 36rem); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.session-review-fields { width: 100%; max-height: 45vh; overflow-y: auto; display: grid; gap: .8rem; padding: .8rem; border: 1px solid var(--border); border-radius: .65rem; }
-.session-review-fields form { display: grid; gap: .4rem; }
-.session-review-fields textarea, .session-review-fields input { min-width: 0; width: 100%; padding: .5rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--surface); color: inherit; font: inherit; }
-.session-review-fields textarea { resize: vertical; }
-.session-review-actions, .session-review-archive { display: flex; align-items: center; gap: .5rem; }
-.session-review-archive { flex-wrap: wrap; }
-.session-review-archive > span { color: var(--text-2); }
-.session-review-actions > .btn { flex: 0 0 auto; }
-.session-review-links ul { list-style: none; padding: 0; margin: .35rem 0 0; }
-.session-review-links li { display: flex; align-items: start; gap: .3rem; }
-.session-work-link { display: inline-flex; gap: .35rem; align-items: center; min-width: 0; max-width: 100%; text-align: left; }
+.session-review { min-width: 0; }
+.session-review .session-review-title {
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 550;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.session-review-section {
+  display: grid;
+  gap: 8px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+.session-review-section h3 { margin: 0; font-size: var(--text-base); font-weight: 600; }
+.session-review-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.session-review-section .session-review-note-text {
+  margin: 0;
+  color: var(--text);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.session-review-handoff { justify-self: start; }
+.session-review-editor { display: grid; gap: 8px; }
+.session-review-editor textarea { width: 100%; resize: vertical; }
+.session-review-editor label { font-size: var(--text-sm); color: var(--text-2); }
+.session-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.session-review-links, .session-review-tags { list-style: none; margin: 0; padding: 0; }
+.session-review-links { display: grid; gap: 4px; }
+.session-review-links li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.session-work-link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px;
+  text-align: left;
+}
 .session-work-link span { overflow-wrap: anywhere; }
-.session-work-link svg { flex: none; }
+.session-work-link svg, .session-review-tags svg { flex: none; }
+.session-review-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.session-review-tags li { min-width: 0; }
+.session-review-tags .tag-chip {
+  height: auto;
+  min-height: 24px;
+  max-width: 100%;
+  padding: 3px 8px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.session-review-metadata { display: grid; gap: 8px; margin: 0; }
+.session-review-metadata > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: baseline;
+}
+.session-review-metadata dt { min-width: 115px; color: var(--text-2); font-size: var(--text-sm); }
+.session-review-metadata dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.session-review-directory dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.session-review-directory code { flex: 1; min-width: 0; font-size: var(--text-sm); }
+.session-review-directory dd > span { flex-basis: 100%; color: var(--text-2); font-size: var(--text-sm); }
+.session-review-directory dd > span:empty { flex-basis: 0; }
+.session-review-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.session-review-archive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.session-review-archive span { color: var(--text-2); font-size: var(--text-sm); }
+.session-review .session-review-feedback { margin: 0; font-size: var(--text-sm); }
+.session-review .data-error { flex-wrap: wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 460px) {
+  .session-review-metadata > div { grid-template-columns: minmax(0, 1fr); row-gap: 3px; }
+}
