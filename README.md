@@ -107,7 +107,7 @@ backups and project ZIPs contain plaintext. Review archive previews before shari
 
 Tips are optional and help maintain the project.
 
-**[Leave a tip on Ko-fi](https://ko-fi.com/melashri)** · [Project website](https://melashri.net/software/hession/)
+**[Leave a tip on Ko-fi](https://ko-fi.com/melashri)** ·
 
 ## License
 
