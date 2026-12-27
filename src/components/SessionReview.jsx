@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { normalizeWorkLink } from '../session-review.js';
 import '../styles/session-review.css';
 
-export default function SessionReview({ sessionId, onChange, onFind, onUseNote }) {
+export default function SessionReview({ sessionId, onChange, onFind, onUseNote, children }) {
   const [expanded, setExpanded] = useState(false);
   const [review, setReview] = useState(null);
   const [draft, setDraft] = useState(null);
@@ -58,13 +58,14 @@ export default function SessionReview({ sessionId, onChange, onFind, onUseNote }
   };
 
   return <section className="session-review" aria-label="Session organization">
-    <button type="button" className={`filter-button ${expanded ? 'filter-open' : ''}`} aria-expanded={expanded}
+    <button type="button" className="reader-menu-item" aria-expanded={expanded}
       aria-controls={expanded ? 'session-review-fields' : undefined} onClick={() => setExpanded(!expanded)}>
       <StickyNote size={14}/><span>Session details</span>
     </button>
     {archived && <span className="session-archived-label"><Archive size={12}/>Archived</span>}
     {!expanded && review?.note && <span className="session-note-summary" title={review.note}>{review.note}</span>}
     {expanded && <div id="session-review-fields" className="session-review-fields" aria-busy={pending}>
+      {children}
       {!review && !feedback?.error && <p role="status">Loading session details…</p>}
       {review && <>
         <form className="session-review-note" onSubmit={event => { event.preventDefault(); save({ action: 'note', note: draft ?? review.note }); }}>

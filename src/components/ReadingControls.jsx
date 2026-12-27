@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { Maximize2, Minimize2, PanelLeft, PanelLeftClose, Search, SlidersHorizontal } from 'lucide-react';
+import { Ellipsis, Maximize2, Minimize2, PanelLeft, Search, SlidersHorizontal } from 'lucide-react';
 import { READING_DEFAULTS, WIDTH_LIMITS } from '../reading-layout.js';
 
 export function PanelResize({ layout, setting, label, className = '' }) {
@@ -33,42 +33,64 @@ export function PanelResize({ layout, setting, label, className = '' }) {
     }}/>;
 }
 
-export default function ReadingControls({ layout, title, onSearch, onBrowse, canFocus = true }) {
+export default function ReadingControls({ layout, onSearch, onBrowse, primaryActions, actions, sessionDetails }) {
   const settings = useSyncExternalStore(layout.subscribe, layout.getSnapshot);
   const menu = useRef(null);
+  const more = useRef(null);
   useEffect(() => {
     const outside = event => { if (menu.current?.open && !menu.current.contains(event.target)) menu.current.open = false; };
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, []);
+  const closeMore = () => {
+    menu.current.open = false;
+    more.current.focus();
+  };
   const toggle = key => layout.update({ [key]: !settings[key] });
-  return <div className="reading-bar" aria-label="Reading controls">
-    {onBrowse && <button type="button" className="reader-button reader-mobile-back" aria-label="Browse sessions" onClick={onBrowse}><PanelLeft size={15}/></button>}
-    <button type="button" className="reader-button" disabled={!canFocus} aria-pressed={settings.focusMode}
-      title="Focus mode (Ctrl/Cmd+Shift+F; Escape to leave)" onClick={() => layout.update({ focusMode: !settings.focusMode, searchVisible: false })}>
-      {settings.focusMode ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}<span>{settings.focusMode ? 'Exit focus' : 'Focus mode'}</span>
+  const focusLabel = settings.focusMode ? 'Exit focus' : 'Focus mode';
+  return <div className="reader-actions" role="group" aria-label="Reading controls">
+    <BrowseSessions onBrowse={onBrowse}/>
+    {onSearch && <button type="button" className="icon-button reader-search-button" aria-label="Search conversation" title="Search this session"
+      aria-expanded={settings.searchVisible} aria-controls={settings.searchVisible ? 'session-search-panel' : undefined} onClick={onSearch}><Search size={16}/></button>}
+    <button type="button" className="icon-button reader-focus-button" aria-label={focusLabel} aria-pressed={settings.focusMode}
+      title={focusLabel} onClick={() => layout.update({ focusMode: !settings.focusMode, searchVisible: false })}>
+      {settings.focusMode ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}
     </button>
-    <span className="reading-title" role={settings.focusMode || settings.headerHidden ? 'heading' : undefined} aria-level={settings.focusMode || settings.headerHidden ? 2 : undefined} title={title}>{title}</span>
-    {onSearch && <button type="button" className="icon-button" aria-label="Search conversation" onClick={onSearch}><Search size={15}/></button>}
-    <button type="button" className="icon-button reader-list-toggle" aria-label={settings.listHidden ? 'Show session list' : 'Hide session list'}
-      aria-pressed={settings.listHidden} onClick={() => layout.update({ listHidden: !settings.listHidden, focusMode: false })}>{settings.listHidden ? <PanelLeft size={15}/> : <PanelLeftClose size={15}/>}</button>
-    <details className="reading-layout-menu" ref={menu} onKeyDown={event => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); menu.current.open = false; menu.current.querySelector('summary').focus(); }
+    <details className="reader-more" ref={menu} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+    }} onKeyDown={event => {
+      if (menu.current.open && event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault(); event.stopPropagation(); closeMore();
+      }
     }}>
-      <summary className="reader-button" aria-label="Reading layout"><SlidersHorizontal size={15}/><span>Layout</span></summary>
-      <div className="reading-layout-options">
-        <strong>Reading layout</strong>
-        {Object.entries({ navHidden: 'Hide navigation', listHidden: 'Hide session list', filtersHidden: 'Hide search and filters', headerHidden: 'Hide session details', toolsHidden: 'Hide view controls' }).map(([key, label]) =>
-          <label className="reader-check" key={key}><input type="checkbox" checked={settings[key]} onChange={() => toggle(key)}/>{label}</label>)}
-        <label className="reader-check"><input type="checkbox" checked={settings.fullWidth} onChange={() => toggle('fullWidth')}/>Use available reading width</label>
-        {Object.entries({ navWidth: 'Navigation width', listWidth: 'Session list width', readingWidth: 'Reading width' }).map(([key, label]) =>
-          <label className="reader-width" key={key}><span>{label}<output>{settings[key]} px</output></span>
-            <input type="range" aria-label={label} min={WIDTH_LIMITS[key][0]} max={WIDTH_LIMITS[key][1]} step="10" value={settings[key]} disabled={key === 'readingWidth' && settings.fullWidth}
-              onChange={event => layout.update({ [key]: Number(event.target.value) }, { persist: false })}
-              onPointerUp={() => layout.save()} onKeyUp={() => layout.save()} onBlur={() => layout.save()}/></label>)}
-        <button type="button" className="btn" onClick={() => layout.reset()}>Reset layout</button>
-        {layout.getSaveError() && <p role="status">{layout.getSaveError()}</p>}
+      <summary className="icon-button" ref={more} aria-label="More session actions" title="More session actions"><Ellipsis size={18}/></summary>
+      <div className="reader-more-panel">
+        <div className="reader-more-actions">
+          {actions.map(({ label, Icon, run, title }) =>
+            <button type="button" className="reader-menu-item" key={label} title={title} onClick={() => { closeMore(); run(); }}><Icon size={15}/>{label}</button>)}
+          {sessionDetails}
+        </div>
+        <details className="reader-layout-menu">
+          <summary className="reader-menu-item"><SlidersHorizontal size={15}/>Reading layout</summary>
+          <div className="reading-layout-options">
+            {Object.entries({ navHidden: 'Hide navigation', listHidden: 'Hide session list', filtersHidden: 'Hide search and filters', headerHidden: 'Hide session details', toolsHidden: 'Hide view controls' }).map(([key, label]) =>
+              <label className="reader-check" key={key}><input type="checkbox" checked={settings[key]} onChange={() => toggle(key)}/>{label}</label>)}
+            <label className="reader-check"><input type="checkbox" checked={settings.fullWidth} onChange={() => toggle('fullWidth')}/>Use available reading width</label>
+            {Object.entries({ navWidth: 'Navigation width', listWidth: 'Session list width', readingWidth: 'Reading width' }).map(([key, label]) =>
+              <label className="reader-width" key={key}><span>{label}<output>{settings[key]} px</output></span>
+                <input type="range" aria-label={label} min={WIDTH_LIMITS[key][0]} max={WIDTH_LIMITS[key][1]} step="10" value={settings[key]} disabled={key === 'readingWidth' && settings.fullWidth}
+                  onChange={event => layout.update({ [key]: Number(event.target.value) }, { persist: false })}
+                  onPointerUp={() => layout.save()} onKeyUp={() => layout.save()} onBlur={() => layout.save()}/></label>)}
+            <button type="button" className="btn" onClick={() => layout.reset()}>Reset layout</button>
+            {layout.getSaveError() && <p role="status">{layout.getSaveError()}</p>}
+          </div>
+        </details>
       </div>
     </details>
+    <div className="reader-primary-actions">{primaryActions}</div>
   </div>;
+}
+
+export function BrowseSessions({ onBrowse }) {
+  return <button type="button" className="icon-button reader-mobile-back" aria-label="Browse sessions" title="Browse sessions" onClick={onBrowse}><PanelLeft size={16}/></button>;
 }

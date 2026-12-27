@@ -26,6 +26,12 @@ const SHORT_LABELS = {
 
 const isPresetValue = (val) => KNOWN_PRESET_VALUES.includes(val);
 
+export function dateFilterLabel(value, presets = DEFAULT_PRESETS) {
+  if (!value) return 'Date';
+  return SHORT_LABELS[value] || presets.find(preset => preset.value === value)?.label
+    || (/^\d{4}-\d{2}-\d{2}/.test(value) ? `From ${value}` : 'Date');
+}
+
 export default function DateFilter({ value, onChange, presets = DEFAULT_PRESETS }) {
   const { open, setOpen, anchorRef } = useDropdown();
   const [customDate, setCustomDate] = useState(value && !isPresetValue(value) ? value : '');
@@ -37,15 +43,6 @@ export default function DateFilter({ value, onChange, presets = DEFAULT_PRESETS 
     if (value && !isPresetValue(value)) setCustomDate(value);
     else if (!value) setCustomDate('');
   }
-
-  const getLabel = () => {
-    if (!value) return 'Date';
-    if (SHORT_LABELS[value]) return SHORT_LABELS[value];
-    const preset = presets.find((p) => p.value === value);
-    if (preset) return preset.label;
-    if (value && value.match(/^\d{4}-\d{2}-\d{2}/)) return `From ${value}`;
-    return 'Date';
-  };
 
   const handleSelectPreset = (val) => {
     setCustomDate('');
@@ -73,7 +70,7 @@ export default function DateFilter({ value, onChange, presets = DEFAULT_PRESETS 
         aria-expanded={open}
       >
         <Calendar size={14} />
-        <span>{getLabel()}</span>
+        <span>{dateFilterLabel(value, presets)}</span>
         {value ? <b>1</b> : null}
         <ChevronDown size={12} />
       </button>

@@ -204,7 +204,7 @@ function editReview({ id, token, edit }) {
 
 function searchLinkedSessions({ request }) {
   const { filters, limit, cursor } = request;
-  if (!filters.workLink) throw { kind: 'preview', message: 'Developer search uses the desktop SQLite service. Switch to Legacy search in this browser preview.' };
+  if (!filters.workLink) throw { kind: 'preview', message: 'Developer search uses the desktop SQLite service. Choose Search options > Legacy search in this browser preview.' };
   const offset = Number(cursor || 0);
   const { sessions, total } = search({ includeSubagents: !filters.excludeSubagents, q: filters.workLink, agent: filters.agent,
     project: filters.project, host: filters.host, branch: filters.branch, since: filters.since, tags: filters.tags,

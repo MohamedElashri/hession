@@ -13,7 +13,7 @@ function Excerpt({ text }) {
   });
 }
 
-export default function SessionSearch({ sessionId, onOpen }) {
+export default function SessionSearch({ sessionId, onOpen, onClose }) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [result, setResult] = useState(null);
@@ -29,10 +29,18 @@ export default function SessionSearch({ sessionId, onOpen }) {
   }, [query, page, sessionId]);
   const current = result?.query === query && result?.page === page ? result : null;
   const changeQuery = value => { setQuery(value); setPage(0); setResult(null); };
-  return <div className="session-search">
-    <label className="search-wrap"><Search size={14}/><input type="search" value={query} onChange={event => changeQuery(event.target.value)}
-      placeholder="Search this session" aria-label="Search this session" onKeyDown={event => { if (event.key === 'Escape') changeQuery(''); }}/>
-    {query && <button type="button" aria-label="Clear session search" onClick={() => changeQuery('')}><X size={14}/></button>}</label>
+  return <div className="session-search" id="session-search-panel" onKeyDown={event => {
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+      event.preventDefault(); event.stopPropagation(); onClose();
+    }
+  }}>
+    <div className="session-search-controls">
+      <div className="search-wrap"><Search size={14}/><input type="search" value={query} onChange={event => changeQuery(event.target.value)}
+        placeholder="Search this session" aria-label="Search this session"/>
+        {query && <button type="button" className="clear-search" aria-label="Clear session search" onClick={() => changeQuery('')}><X size={14}/></button>}
+      </div>
+      <button type="button" className="icon-button" aria-label="Close session search" title="Close session search" onClick={onClose}><X size={16}/></button>
+    </div>
     {query.trim() && <div className="session-search-results">
       <div role="status" aria-live="polite">{!current ? 'Searching the complete session…' : current.error || `${current.total} matching entries`}</div>
       {current?.entries?.map(entry => <button type="button" className="session-search-hit" key={entry.id} onClick={() => onOpen({ ...entry, sessionToken: current.sessionToken })}>

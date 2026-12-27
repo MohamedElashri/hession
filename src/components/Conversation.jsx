@@ -1,9 +1,10 @@
-import { memo, useState } from 'react';
+import { memo, useId, useState } from 'react';
 import Markdown from './Markdown.jsx';
-import { Bot, Brain, Check, ClipboardList, Copy, Info, Terminal, User } from 'lucide-react';
+import { Bot, Brain, Check, ChevronRight, ClipboardList, Copy, Info, Terminal, User } from 'lucide-react';
 import { parseDate } from '../dates.js';
 import ToolActivity from './ToolActivity.jsx';
 import { MessageBookmarkButton } from './MessageBookmarks.jsx';
+import { toolStatus } from '../tool-presentation.js';
 
 function DeferredDetails({ summary, children, ...props }) {
   const [open, setOpen] = useState(false);
@@ -54,21 +55,19 @@ function Prompt({ prompt, onBookmark }) {
   </article>;
 }
 
-// Long runs of tool calls show their start; the rest is one click away.
-const TOOL_RUN_VISIBLE = 4;
-const TOOL_RUN_COLLAPSE = 6;
-
 function ToolCalls({ calls }) {
+  const id = useId();
   const [expanded, setExpanded] = useState(false);
-  const collapsible = calls.length > TOOL_RUN_COLLAPSE;
-  const shown = collapsible && !expanded ? calls.filter((call, index) => index < TOOL_RUN_VISIBLE ||
-    ['error', 'failed', 'failure'].includes(String(call.status ?? '').toLowerCase()) || (call.exit_code != null && call.exit_code !== 0)) : calls;
-  const hidden = calls.length - shown.length;
-  return <section className="tool-list" aria-label="Tool activity"><header className="tool-list-head"><Terminal size={13}/><strong>Tool activity</strong><span>{calls.length} call{calls.length === 1 ? '' : 's'}</span></header>
-  {shown.map(call => <ToolActivity tool={call} key={call.key}/>)}
-  {collapsible && <button type="button" className="text-button tool-more" onClick={() => setExpanded(!expanded)}>
-    {expanded ? 'Show fewer' : hidden ? `Show ${hidden} more tool calls` : 'Show all tool calls'}
-  </button>}
+  const remaining = calls.filter(call => !toolStatus(call).completed);
+  const completed = calls.length - remaining.length;
+  return <section className="tool-list" aria-label="Tool activity">
+    {completed > 0 && <button type="button" className="tool-list-toggle" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(open => !open)}>
+      <ChevronRight className="tool-chevron" size={14}/><Terminal size={13}/>
+      {completed} completed tool call{completed === 1 ? '' : 's'}
+    </button>}
+    <div id={id} className="tool-list-calls">
+      {(expanded ? calls : remaining).map(call => <ToolActivity tool={call} key={call.key}/>)}
+    </div>
   </section>;
 }
 

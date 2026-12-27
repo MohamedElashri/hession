@@ -1,0 +1,15 @@
+.data-dialog.resume-dialog { width: min(460px, calc(100vw - 32px)); }
+.resume-dialog .resume-session { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.resume-destination { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 12px; margin: 0 0 14px; font-size: var(--text-md); line-height: 1.5; }
+.resume-destination dt { color: var(--text-2); }
+.resume-destination dd { margin: 0; overflow-wrap: anywhere; }
+.resume-destination code { font-size: var(--text-sm); }
+.resume-dialog .resume-warning { margin: 0 0 6px; color: var(--warning); font-size: var(--text-sm); }
+.export-actions.resume-actions { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; }
+.resume-confirm { grid-column: 2; grid-row: 1; }
+.resume-options-toggle { display: inline-flex; align-items: center; justify-self: start; gap: 5px; min-height: 32px; padding: 4px 7px; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-2); font-size: var(--text-sm); }
+.resume-options-toggle:hover { background: var(--hover); color: var(--text); }
+.resume-options-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.resume-options-panel { grid-column: 1 / -1; min-width: 0; padding-top: 8px; border-top: 1px solid var(--border); }
+.resume-command { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--code-bg); font-size: var(--text-sm); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.resume-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--text-sm); }

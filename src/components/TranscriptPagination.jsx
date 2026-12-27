@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowDownToLine, ChevronFirst, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export default function TranscriptPagination({ page, totalPages, busy, onPageChange }) {
   const [draft, setDraft] = useState('');
@@ -9,7 +9,6 @@ export default function TranscriptPagination({ page, totalPages, busy, onPageCha
     ['First', ChevronFirst, 1, page === 1],
     ['Previous', ChevronLeft, page - 1, page === 1],
     ['Next', ChevronRight, page + 1, page === totalPages],
-    ['Last', ChevronLast, 'last', false],
   ];
   const navigate = (destination) => {
     setDraft('');
@@ -24,6 +23,9 @@ export default function TranscriptPagination({ page, totalPages, busy, onPageCha
           <Icon size={14}/><span>{label}</span>
         </button>
       ))}
+      <button type="button" className="btn jump-to-latest" aria-disabled={busy} onClick={() => { if (!busy) navigate('last'); }}>
+        <ArrowDownToLine size={14}/>Jump to latest
+      </button>
     </div>
     <form className="pagination-jump" onSubmit={event => { event.preventDefault(); if (canJump) navigate(target); }}>
       <span aria-live="polite">Page {page.toLocaleString()} of {totalPages.toLocaleString()}</span>

@@ -45,6 +45,7 @@ test('developer result opens its exact entry using row position rather than ordi
   expect(document.getElementById('entry-900').classList.contains('search-target')).toBe(true);
   expect(api.mock.calls).toContainEqual(['get_session', { id: '2', limit: '100', page: '6' }]);
   expect(api.mock.calls.some(([command, args]) => command === 'get_session' && Number(args.page) > 6)).toBe(false);
+  await user.click(screen.getByRole('button', { name: 'Search options' }));
   await user.click(screen.getByRole('button', { name: 'Legacy search', exact: true }));
   await user.click(await screen.findByRole('button', { name: /^Codex.*Initial history/ }));
   await screen.findByRole('heading', { name: 'Initial history' });
@@ -106,9 +107,52 @@ test('legacy search remains accessible and independent starred filter is retaine
   await user.type(screen.getByRole('textbox', { name: 'Search sessions', exact: true }), 'alpha beta');
   await screen.findByText('Matching passage');
   expect(api.mock.calls.filter(([command]) => command === 'developer_search').at(-1)[1].request.filters.starred).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Legacy search', exact: true })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Search options' }));
+  expect(screen.getByText('Query syntax')).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Legacy search', exact: true }));
   await waitFor(() => expect(api.mock.calls.filter(([command]) => command === 'search_sessions').at(-1)[1]).toMatchObject({ q: 'alpha beta', starred: 'true' }));
   expect(screen.queryByRole('group', { name: 'Search result type' })).toBeNull();
+}, 10000);
+
+test('session filters can be combined from the disclosure and removed from the toolbar', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  api.mockImplementation((command, args) => {
+    if (command === 'get_agents') return [{ family: 'codex', product: 'Codex' }];
+    if (command === 'get_facets') return {
+      hosts: [{ value: 'devbox' }], models: [{ value: 'gpt-5' }], branches: ['main'], tools: ['Read'],
+    };
+    return handler(command, args);
+  });
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'Initial history' });
+  expect(screen.queryByRole('button', { name: 'Host', exact: true })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Filters', exact: true }));
+  await user.click(screen.getByRole('button', { name: 'Host', exact: true }));
+  await user.click(screen.getByRole('button', { name: 'devbox', exact: true }));
+  await user.click(screen.getByRole('button', { name: 'Agent', exact: true }));
+  await user.click(within(screen.getByRole('group', { name: 'Session filters' })).getByRole('button', { name: /^Codex/ }));
+  await user.click(screen.getByRole('button', { name: 'Branch', exact: true }));
+  await user.click(screen.getByRole('button', { name: 'main', exact: true }));
+  await user.click(screen.getByRole('button', { name: 'Model', exact: true }));
+  await user.click(screen.getByRole('checkbox', { name: 'gpt-5' }));
+  await user.click(screen.getByRole('button', { name: 'Tool', exact: true }));
+  await user.click(screen.getByRole('checkbox', { name: 'Read' }));
+  await waitFor(() => expect(api.mock.calls.filter(([command]) => command === 'search_sessions').at(-1)[1]).toMatchObject({
+    host: 'devbox', agent: 'codex', branch: 'main', model: 'gpt-5', tool: 'Read',
+  }));
+  await user.click(screen.getByRole('button', { name: 'Filters', exact: true }));
+  const filters = within(screen.getByLabelText('Active filters'));
+  await user.click(filters.getByRole('button', { name: 'Remove filter gpt-5' }));
+  await waitFor(() => expect(api.mock.calls.filter(([command]) => command === 'search_sessions').at(-1)[1]).toMatchObject({
+    host: 'devbox', agent: 'codex', branch: 'main', model: '', tool: 'Read',
+  }));
+  await user.click(filters.getByRole('button', { name: 'Clear all' }));
+  await waitFor(() => expect(api.mock.calls.filter(([command]) => command === 'search_sessions').at(-1)[1]).toMatchObject({
+    host: '', agent: '', branch: '', model: '', tool: '',
+  }));
+  expect(screen.queryByLabelText('Active filters')).toBeNull();
 }, 10000);
 
 test('developer search preserves annotation actions and prevents mismatched legacy filtered exports', async () => {
@@ -117,8 +161,9 @@ test('developer search preserves annotation actions and prevents mismatched lega
   await user.type(screen.getByRole('textbox', { name: 'Search sessions', exact: true }), 'alpha beta');
   await user.click(await screen.findByRole('button', { name: 'Star Matching passage' }));
   expect(api.mock.calls).toContainEqual(['update_session_annotations', { id: 2, starred: true }]);
+  await user.click(screen.getByLabelText('More session actions'));
   await user.click(screen.getByRole('button', { name: 'Export this session' }));
-  expect(screen.getByText(/Switch to Legacy search for filtered transcript exports/)).toBeTruthy();
+  expect(screen.getByText(/Choose Search options > Legacy search for filtered transcript exports/)).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Export scope' }));
   const filtered = screen.getByRole('menuitemradio', { name: 'Filtered view (Legacy search only)' }); expect(filtered.disabled).toBe(true);
 }, 10000);

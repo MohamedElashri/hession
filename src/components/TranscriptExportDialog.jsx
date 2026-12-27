@@ -48,7 +48,7 @@ export default function TranscriptExportDialog({
         <label className="export-stats"><input type="checkbox" checked={Boolean(includeRaw)} disabled={busy} onChange={event => onRaw(event.target.checked)}/>Include full-fidelity history</label>
         {includeRaw ? <p role="status">Full-fidelity history includes raw events, tool inputs and outputs, and may expose private context or credentials.</p>
           : <p>Sharing export uses visible conversation text and masks common secrets and absolute paths.</p>}
-        {developerSearch && <p>Switch to Legacy search for filtered transcript exports. Selected-session and whole-library exports remain available.</p>}
+        {developerSearch && <p>Choose Search options &gt; Legacy search for filtered transcript exports. You can export the selected session or whole library here.</p>}
       </>}
       {error && <div role="alert" className="data-error">{error}</div>}
       {stopped && <div role="status" className="data-status">Export stopped before saving.</div>}

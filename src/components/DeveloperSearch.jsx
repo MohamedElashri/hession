@@ -66,8 +66,7 @@ function SearchPage({ query, filters, mode, onModeChange, selected, onOpen, onQu
       </div>}
       <button type="button" className="icon-button" aria-label="Restart developer search" onClick={restart} disabled={loading}><RefreshCw size={14}/></button>
     </div>
-    <p className="developer-search-hint" id="developer-search-help">{filters.workLink ? 'Showing sessions linked to this PR or issue. Session filters still apply.' : <>Words use AND. Use OR, &quot;phrases&quot;, -exclusions and field:value.</>}</p>
-    {!filters.workLink && <details className="developer-search-syntax"><summary>Query syntax</summary><p>Use agent:, project:, file:, tool:, branch:, host:, after:, before: and has:errors. Quote values containing spaces. Dates use YYYY-MM-DD: after includes that UTC date; before excludes it. C++, foo::bar and paths keep their punctuation. Boolean groups and regexes are unsupported.</p><p>Paste a PR or issue URL to find sessions with that work link. Results rank by relevance. Session words can match different entries; message words must match the same entry. Sidebar and toolbar filters also apply.</p></details>}
+    {filters.workLink && <p className="developer-search-hint">Showing sessions linked to this PR or issue. Session filters still apply.</p>}
     <div id="developer-search-feedback" className="developer-search-feedback" role={error ? 'alert' : 'status'} aria-live="polite">
       {loading ? <><LoaderCircle size={14} className="spin"/>Searching indexed history…</> : error ? <>
         <span>{stale ? 'The library changed. Restart this search to use its latest results.' : error.message || 'Could not search indexed history.'}
