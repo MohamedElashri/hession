@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.10] - 2026-12-27
+
 ### Improved
 
 - Simplify the session toolbar with one search field, a Filters panel, and removable filter chips.
@@ -394,6 +396,7 @@ Initial release for macOS (universal) and Linux.
 - Light/dark themes and bundled Geist fonts.
 - Download installer with SHA-256 verification.
 
+[0.5.10]: https://github.com/MohamedElashri/hession/compare/v0.5.9...v0.5.10
 [0.5.9]: https://github.com/MohamedElashri/hession/compare/v0.5.8...v0.5.9
 [0.5.8]: https://github.com/MohamedElashri/hession/compare/v0.5.7...v0.5.8
 [0.5.5]: https://github.com/MohamedElashri/hession/compare/v0.5.4...v0.5.5
