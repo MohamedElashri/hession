@@ -108,3 +108,83 @@ test('Quick Look does not select a session and branch navigation uses the open s
   await screen.findByRole('heading', { name: 'Related Claude session' });
   expect(api.mock.calls).toContainEqual(['get_branch_sessions', { id: '1', includeSubagents: false }]);
 });
+
+test('Catch up reads bounded excerpts on demand and jumps to both source messages by row position', async () => {
+  const user = userEvent.setup();
+  const fallback = api.getMockImplementation();
+  const first = { id: 8, ordinal: 3, kind: 'message', role: 'user', parts: [{ kind: 'text', text: sessions[0].title }] };
+  const reply = 'Checked with `make test`.';
+  const latest = { id: 901, ordinal: 9021, kind: 'message', role: 'assistant', parts: [{ kind: 'text', text: reply }] };
+  const sessionToken = 'b1:1:2:3:4:5:6';
+  api.mockImplementation((command, args) => {
+    if (command === 'get_session_quick_look') return Promise.resolve({
+      title: sessions[0].title,
+      firstPrompt: { text: sessions[0].title, truncated: false, entryId: first.id, position: 0, sessionToken },
+      latestReply: { text: reply, truncated: true, entryId: latest.id, position: 202, sessionToken },
+    });
+    if (command === 'get_session') {
+      const offset = (Number(args.page) - 1) * 100;
+      return Promise.resolve({
+        session: sessions[0], total: 203, limit: 100, offset,
+        readToken: `s1:1:2:3:4:5:6:reading2:${offset}`,
+        entries: args.page === '3' ? [{ id: 899, role: 'event' }, { id: 900, role: 'event' }, latest] : [first],
+      });
+    }
+    return fallback(command, args);
+  });
+  render(boot.tree);
+  await screen.findByRole('heading', { name: sessions[0].title });
+  expect(api.mock.calls.some(([command]) => command === 'get_session_quick_look')).toBe(false);
+  const transcriptControls = within(screen.getByRole('group', { name: 'Transcript controls' }));
+  await user.click(transcriptControls.getByRole('button', { name: 'Catch up', exact: true }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Catch up' }));
+  await dialog.findByText(sessions[0].title);
+  expect(dialog.getAllByText(sessions[0].title)).toHaveLength(1);
+  expect(dialog.getByText('make test').tagName).toBe('CODE');
+  expect(dialog.getByText('Preview shortened.')).toBeTruthy();
+  expect(dialog.getByRole('button', { name: 'Open first prompt in Full log' })).toBeTruthy();
+  expect(api.mock.calls).toContainEqual(['get_session_quick_look', { id: '1' }]);
+  expect(api.mock.calls.filter(([command]) => command === 'get_session')).toHaveLength(1);
+
+  await user.click(dialog.getByRole('button', { name: 'Open latest agent reply in Full log' }));
+  await waitFor(() => expect(document.getElementById('entry-901')?.classList.contains('search-target')).toBe(true));
+  expect(api.mock.calls).toContainEqual(['get_session', { id: '1', page: '3', limit: '100' }]);
+  expect(screen.queryByRole('dialog', { name: 'Catch up' })).toBeNull();
+  expect(screen.getByRole('tab', { name: 'Full log' }).getAttribute('aria-selected')).toBe('true');
+
+  await user.click(screen.getByLabelText('More session actions'));
+  const readingControls = within(screen.getByRole('group', { name: 'Reading controls' }));
+  await user.click(readingControls.getByRole('button', { name: 'Catch up', exact: true }));
+  const reopened = within(screen.getByRole('dialog', { name: 'Catch up' }));
+  await user.click(await reopened.findByRole('button', { name: 'Open first prompt in Full log' }));
+  await waitFor(() => expect(document.getElementById('entry-8')?.classList.contains('search-target')).toBe(true));
+  expect(api.mock.calls.filter(([command]) => command === 'get_session').at(-1)).toEqual([
+    'get_session', { id: '1', page: '1', limit: '100' },
+  ]);
+});
+
+test('Session details opens as a dialog and its work link search opens the original URL in search', async () => {
+  const user = userEvent.setup();
+  const fallback = api.getMockImplementation();
+  const link = 'https://github.com/example/project/pull/42';
+  api.mockImplementation((command, args) => command === 'get_session_review'
+    ? Promise.resolve({ note: 'Follow up with the reviewer.', links: [link], archived: false, token: 'review-1' })
+    : fallback(command, args));
+  render(boot.tree);
+  await screen.findByRole('heading', { name: sessions[0].title });
+  const more = screen.getByLabelText('More session actions');
+  await user.click(more);
+  await user.click(screen.getByRole('button', { name: 'Session details' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Session details' }));
+  await dialog.findByText('Follow up with the reviewer.');
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog', { name: 'Session details' })).toBeNull();
+  expect(document.activeElement).toBe(more);
+
+  await user.click(more);
+  await user.click(screen.getByRole('button', { name: 'Session details' }));
+  const reopened = within(screen.getByRole('dialog', { name: 'Session details' }));
+  await user.click(await reopened.findByRole('button', { name: /Find sessions linked/ }));
+  expect(screen.queryByRole('dialog', { name: 'Session details' })).toBeNull();
+  expect(screen.getByRole('textbox', { name: 'Search sessions', exact: true }).value).toBe(link);
+});

@@ -3,6 +3,7 @@ import { ArrowRight, GitBranch, LoaderCircle, ScanEye } from 'lucide-react';
 import { api } from '../api.js';
 import { parseDate } from '../dates.js';
 import { familyLabel } from '../labels.js';
+import Markdown from './Markdown.jsx';
 import SessionNavigationDialog from './SessionNavigationDialog.jsx';
 
 export function QuickLookButton({ title, onClick, disabled }) {
@@ -33,18 +34,26 @@ function NavigationRead({ command, sessionId, includeSubagents, title, onClose, 
   </SessionNavigationDialog>;
 }
 
-export function QuickLook({ sessionId, onOpen, onClose }) {
-  return <NavigationRead command="get_session_quick_look" sessionId={sessionId} title="Quick Look" onClose={onClose}>
+export function QuickLook({ sessionId, title = 'Quick Look', onOpen, onOpenMessage, onClose }) {
+  return <NavigationRead command="get_session_quick_look" sessionId={sessionId} title={title} onClose={onClose}>
     {data => <>
-      {data.title && <p className="session-navigation-meta quick-look-title">{data.title}</p>}
+      {data.title && (!onOpenMessage || data.title !== data.firstPrompt?.text) &&
+        <p className="session-navigation-meta quick-look-title">{data.title}</p>}
       <div className="quick-look-messages">
         {[['First prompt', data.firstPrompt], ['Latest agent reply', data.latestReply]].map(([label, preview]) => <section key={label}>
           <h3>{label}</h3>
-          {preview?.text ? <pre>{preview.text}</pre> : <p className="session-navigation-meta">{preview?.truncated ? 'Preview text is unavailable.' : 'No recorded text available.'}</p>}
+          {preview?.text && (onOpenMessage
+            ? <div className="markdown-body catch-up-excerpt"><Markdown text={preview.text} preserveLines/></div>
+            : <pre>{preview.text}</pre>)}
+          {!preview?.text && <p className="session-navigation-meta">{preview?.truncated ? 'Preview text is unavailable.' : 'No recorded text available.'}</p>}
           {preview?.truncated && <p className="session-navigation-meta">Preview shortened.</p>}
+          {onOpenMessage && Number.isInteger(preview?.entryId) && Number.isInteger(preview.position)
+            && preview.position >= 0 && preview.sessionToken !== null &&
+            <button type="button" className="text-button preview-jump" aria-label={`Open ${label.toLowerCase()} in Full log`}
+              onClick={() => onOpenMessage(preview)}>Open in Full log<ArrowRight size={14}/></button>}
         </section>)}
       </div>
-      <div className="session-navigation-actions"><button type="button" className="btn primary" onClick={() => onOpen(sessionId)}>Open session<ArrowRight size={14}/></button></div>
+      {onOpen && <div className="session-navigation-actions"><button type="button" className="btn primary" onClick={() => onOpen(sessionId)}>Open session<ArrowRight size={14}/></button></div>}
     </>}
   </NavigationRead>;
 }

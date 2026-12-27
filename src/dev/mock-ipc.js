@@ -31,16 +31,18 @@ function quickLook({ id }) {
   const preview = (role, fromEnd) => {
     const visible = entry => entry.role === role && VISIBLE_CONVERSATION_KINDS.has(entry.kind)
       && entry.parts?.some(part => part.kind === 'text' && part.text?.trim());
-    const entry = fromEnd ? detail.entries.findLast(visible) : detail.entries.find(visible);
-    if (!entry) return null;
+    const position = fromEnd ? detail.entries.findLastIndex(visible) : detail.entries.findIndex(visible);
+    if (position < 0) return null;
+    const entry = detail.entries[position];
+    const target = { entryId: entry.id, position };
     const parts = entry.parts.filter(part => part.kind === 'text' && part.text?.trim());
     let text = '', length = 0;
     for (const character of parts.slice(0, 16).map(part => part.text.trim()).join('\n\n')) {
-      if (length === 1200) return { text, truncated: true };
+      if (length === 1200) return { text, truncated: true, ...target };
       text += character;
       length++;
     }
-    return { text, truncated: parts.length > 16 };
+    return { text, truncated: parts.length > 16, ...target };
   };
   return { title: detail.session.title, firstPrompt: preview('user', false), latestReply: preview('assistant', true) };
 }

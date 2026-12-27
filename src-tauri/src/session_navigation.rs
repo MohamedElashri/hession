@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use hession_core::{db, search::VISIBLE_CONVERSATION_KINDS, sql::query_all};
+use hession_core::{db, search::VISIBLE_CONVERSATION_KINDS, session_changes, sql::query_all};
 use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::State;
@@ -44,6 +44,7 @@ fn preview_text(
     session_id: i64,
     role: &str,
     order: &str,
+    session_token: Option<&str>,
 ) -> Result<Value, String> {
     let kinds = VISIBLE_CONVERSATION_KINDS
         .iter()
@@ -55,7 +56,7 @@ fn preview_text(
     let byte_limit = (PREVIEW_CHARACTERS * 4 + 4) as i64;
     let mut candidates = conn
         .prepare(&format!(
-            "SELECT e.id FROM entry e WHERE e.session_id=?1 AND e.role=?2
+            "SELECT e.id,e.ordinal FROM entry e WHERE e.session_id=?1 AND e.role=?2
          AND e.kind IN ({kinds}) AND EXISTS (
             SELECT 1 FROM content_part p WHERE p.entry_id=e.id AND p.kind='text'
             AND CASE WHEN octet_length(p.text)>?3 THEN 1 ELSE trim(p.text,?4)<>'' END
@@ -64,7 +65,7 @@ fn preview_text(
         .map_err(|error| error.to_string())?;
     let events = candidates
         .query_map((session_id, role, byte_limit, PREVIEW_BLANKS), |row| {
-            row.get::<_, i64>(0)
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
         })
         .map_err(|error| error.to_string())?;
     let mut statement = conn
@@ -75,10 +76,11 @@ fn preview_text(
          ORDER BY ordinal LIMIT ?3",
         )
         .map_err(|error| error.to_string())?;
-    for event_id in events {
+    for event in events {
+        let (entry_id, ordinal) = event.map_err(|error| error.to_string())?;
         let mut parts = statement
             .query((
-                event_id.map_err(|error| error.to_string())?,
+                entry_id,
                 byte_limit,
                 PREVIEW_PARTS as i64 + 1,
                 PREVIEW_BLANKS,
@@ -121,9 +123,22 @@ fn preview_text(
             .char_indices()
             .nth(PREVIEW_CHARACTERS)
             .map(|(index, _)| index);
-        return Ok(
-            json!({ "text": &text[..end.unwrap_or(text.len())], "truncated": truncated || end.is_some() }),
-        );
+        // The transcript is paged by row position, including hidden events.
+        // Count only after selecting a visible entry and use the ordinal index.
+        let position: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM entry WHERE session_id=?1 AND ordinal<?2",
+                (session_id, ordinal),
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        return Ok(json!({
+            "text": &text[..end.unwrap_or(text.len())],
+            "truncated": truncated || end.is_some(),
+            "entryId": entry_id,
+            "position": position,
+            "sessionToken": session_token,
+        }));
     }
     Ok(Value::Null)
 }
@@ -138,10 +153,13 @@ fn quick_look(conn: &Connection, id: i64) -> Result<Value, String> {
         .optional()
         .map_err(|error| error.to_string())?
         .ok_or("Session not found")?;
+    let session_token = session_changes::token(conn, id)
+        .as_deref()
+        .and_then(session_changes::bookmark_token);
     Ok(json!({
         "title": title.map(|title| hession_core::prompt_projection::user_text(&title).trim().to_owned()).filter(|title| !title.is_empty()),
-        "firstPrompt": preview_text(conn, id, "user", "ASC")?,
-        "latestReply": preview_text(conn, id, "assistant", "DESC")?,
+        "firstPrompt": preview_text(conn, id, "user", "ASC", session_token.as_deref())?,
+        "latestReply": preview_text(conn, id, "assistant", "DESC", session_token.as_deref())?,
     }))
 }
 
@@ -251,6 +269,8 @@ mod tests {
         .unwrap();
         let preview = quick_look(&conn, 1).unwrap();
         assert_eq!(preview["firstPrompt"]["text"], "Visible question");
+        assert_eq!(preview["firstPrompt"]["entryId"], 201);
+        assert_eq!(preview["firstPrompt"]["position"], 1);
     }
 
     #[test]
@@ -284,15 +304,60 @@ mod tests {
         )
         .unwrap();
         let value = quick_look(&conn, 1).unwrap();
+        let session_token =
+            session_changes::bookmark_token(&session_changes::token(&conn, 1).unwrap());
         assert_eq!(
             value["firstPrompt"],
-            json!({"text":"First usable prompt","truncated":false})
+            json!({"text":"First usable prompt","truncated":false,"entryId":2,"position":1,"sessionToken":session_token})
         );
         assert_eq!(
             value["latestReply"],
-            json!({"text":"🧪".repeat(PREVIEW_CHARACTERS),"truncated":true})
+            json!({"text":"🧪".repeat(PREVIEW_CHARACTERS),"truncated":true,"entryId":4,"position":3,"sessionToken":session_token})
         );
         assert_eq!(quick_look(&conn, 999).unwrap_err(), "Session not found");
+    }
+
+    #[test]
+    fn preview_jumps_match_transcript_offsets_and_change_after_an_insertion() {
+        let (_directory, conn) = fixture();
+        conn.execute_batch(
+            "INSERT INTO entry(id,session_id,ordinal,kind,role) VALUES
+               (700,1,-700,'reasoning','assistant'), (10,1,-200,'message','user'),
+               (25,1,1000,'message','assistant'), (9,1,2000,'reasoning','assistant');
+             INSERT INTO content_part(entry_id,ordinal,kind,text) VALUES
+               (10,0,'text','First prompt'), (25,0,'text','Latest reply'),
+               (9,0,'text','Hidden later event');
+             WITH RECURSIVE middle(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM middle WHERE n<100)
+             INSERT INTO entry(id,session_id,ordinal,kind,role)
+               SELECT 100+n,1,n,'reasoning','assistant' FROM middle;",
+        )
+        .unwrap();
+        let preview = quick_look(&conn, 1).unwrap();
+        assert_eq!(preview["firstPrompt"]["position"], 1);
+        let reply = &preview["latestReply"];
+        assert_eq!(reply["entryId"], 25);
+        let position = reply["position"].as_i64().unwrap();
+        assert_eq!(position, 102);
+        let mut offset = 100;
+        let page =
+            hession_core::sessions::get_reading_session_from_conn(&conn, 1, 100, &mut offset)
+                .unwrap();
+        assert_eq!(page["entries"][(position - offset) as usize]["id"], 25);
+        let before = reply["sessionToken"].as_str().unwrap();
+        assert_eq!(preview["firstPrompt"]["sessionToken"], before);
+        conn.execute(
+            "INSERT INTO entry(id,session_id,ordinal,kind,role)
+             VALUES(44,1,500,'reasoning','assistant')",
+            [],
+        )
+        .unwrap();
+        let updated = quick_look(&conn, 1).unwrap();
+        assert_eq!(updated["latestReply"]["entryId"], 25);
+        assert_eq!(updated["latestReply"]["position"], 103);
+        assert_ne!(
+            updated["latestReply"]["sessionToken"].as_str(),
+            Some(before)
+        );
     }
 
     #[test]
