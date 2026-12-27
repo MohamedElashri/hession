@@ -15,6 +15,13 @@ and **Full rescan**. Stopping keeps completed imports; original files are unchan
 Local histories import before SSH transfers start. Up to two remote hosts refresh
 at once; unavailable hosts retain their last successful mirror.
 
+An empty session list shows **Checking histories** during a startup or manual
+refresh. After an empty scan, use **Review history sources** to check local
+stores or **Add an SSH host** to configure remote history. If the library read
+fails, choose **Retry loading sessions**. The last successful results stay
+visible when they match the current search and filters. The sidebar reports
+failed sources and SSH hosts beside the refresh controls.
+
 Hession also indexes **local** changes automatically while its desktop window is
 open. Pause or resume it in the sidebar or **Settings → History refresh**. This
 preference is saved on this computer; an existing startup-refresh opt-out also
@@ -55,10 +62,15 @@ history stays available while a host is offline or removes its original files.
   Query syntax errors identify their byte position. Parenthesized groups and
   regexes are unsupported.
 - Developer results rank by relevance. Choose **Sessions** to find words across
-  a session, or **Messages** to require text terms in the same entry. Open a
-  result to jump to its matching entry in **Full log**. Metadata-only matches
-  open the session. Filters, stars, and tags still apply.
-  If the library changes between pages, use **Restart search** for fresh results.
+  a session, or **Messages** to require text terms in the same entry. Message
+  results lead with the highlighted excerpt and identify its source when
+  available. Open a result to jump to its matching entry in **Full log**.
+  The opened message is marked in the results. Metadata-only matches open
+  the session. Filters, stars, and tags still apply.
+- Use **Back to session** from **Files and Git**, or **Browse sessions** from a
+  narrow reader, to restore your search page, scroll position, and focused
+  result. If the library changes between pages, use **Restart search** for
+  fresh results.
 - Choose **Search options > Legacy search** for prefix and any-word matching over
   transcripts, titles, and workspace paths, with its existing sort choices.
   It is also available in the browser preview; developer search needs the
@@ -89,6 +101,10 @@ history stays available while a host is offline or removes its original files.
   and role filters. Long histories use pages of 100 entries. Use **First** to
   return to the start, **Jump to latest** to reach the newest entry, or enter
   a page number and choose **Go**.
+- When you reopen a recently read session, Hession returns to the last page
+  and visible message it can still find. If the message was removed, reading
+  starts at the top of the available page. Choosing a transcript tab sets
+  your preferred view. Opening a source message in **Full log** is temporary.
 - Hession uses the title recorded by the agent when one is available. For
   sessions without a recorded title, it uses the first prompt. Codex histories
   from SSH hosts use names from the mirrored session index.
@@ -208,7 +224,8 @@ conversation; **Browse sessions** returns to the list.
 ## Keyboard navigation
 
 Open **Commands** in the sidebar or press **Cmd+K** on macOS / **Ctrl+K** on Linux.
-The palette finds commands, indexed sessions, and workspaces. Session search is
+With the search field empty, the palette puts up to 12 recently opened
+sessions first. Type to find commands, indexed sessions, and workspaces. Session search is
 debounced and returns up to 12 sessions; workspace matches are limited to 12.
 Use ↑/↓, Home/End and Enter to choose a result. Escape closes the palette and
 restores your previous focus. Unavailable commands explain what is needed.
@@ -248,6 +265,10 @@ select one to browse reported paths. Filter filenames or select a path for its
 individual history. **Open session…, event…** jumps to the source event in Full
 log, including the correct page in long sessions. **Inspect local Git** runs
 only when selected; **Refresh recorded history** reloads indexed evidence.
+
+From a session, choose **More > Files and Git for this workspace** to open its
+recorded workspace directly. **Back to session** returns to the session with
+its search and filters still applied.
 
 Projects retain the recorded workspace identity. A local folder, an SSH-hosted
 folder at the same path, and sibling Git worktrees remain distinct. Recorded

@@ -9,6 +9,12 @@
 - Jump to the newest entry in long transcripts, fold completed tool calls, and show the launch destination before resuming.
 - Read notes, labeled work links, tags, and recorded metadata in a dedicated Session details dialog.
 - Catch up on a conversation with its first prompt and latest reply, with direct jumps to both messages.
+- Remember recent reading positions and keep source jumps in Full log separate from the preferred transcript view.
+- Distinguish history checks, empty libraries, and failed reads. Keep matching cached results available with Retry and show refresh failures beside the history controls.
+- Open Files and Git for a session's recorded workspace and return to the same session.
+- Lead message search results with highlighted excerpts, label known sources, and mark the exact opened message.
+- Restore the search results page, scroll position, and focused result when returning from a session or its workspace.
+- Put recently opened sessions first in the empty command palette.
 
 ## [0.5.9] - 2026-12-09
 

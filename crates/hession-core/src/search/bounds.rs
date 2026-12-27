@@ -9,7 +9,7 @@ use std::sync::{
 };
 
 const MAX_METADATA_CELL: i64 = 64 * 1024;
-const MAX_TEXT_CELL: i64 = 1024 * 1024;
+pub(super) const MAX_TEXT_CELL: i64 = 1024 * 1024;
 const MAX_SCOPED_METADATA_BYTES: i64 = 16 * 1024 * 1024;
 const SCOPED_ROW_OVERHEAD: i64 = 128;
 // A hit has only integer IDs and a floating-point rank. Budget both its hCTE

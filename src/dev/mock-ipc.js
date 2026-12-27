@@ -86,21 +86,35 @@ function sessionDelta({ sessionId, cursor, limit = 100 }) {
 
 // Project preview uses only recorded fixture metadata and structured path arguments.
 // It never inspects the browser host's filesystem or invents verified Git changes.
+const recordedWorkspaceId = session => fixtures.details[session.id]?.session?.workspace_id;
 function previewProjects() {
-  return fixtures.projects.map((project, index) => {
-    const sessions = fixtures.sessions.filter(session => session.project === project.path);
-    return { workspace_id: index + 1, project_key: `preview:${project.path}`, recorded_path: project.path,
+  return fixtures.projects.flatMap(project => {
+    const groups = new Map();
+    for (const session of fixtures.sessions) {
+      if (session.project !== project.path) continue;
+      const workspaceId = recordedWorkspaceId(session);
+      if (!Number.isSafeInteger(workspaceId) || workspaceId <= 0) continue;
+      if (!groups.has(workspaceId)) groups.set(workspaceId, []);
+      groups.get(workspaceId).push(session);
+    }
+    return Array.from(groups, ([workspaceId, sessions]) => ({
+      workspace_id: workspaceId, project_key: `preview:${workspaceId}:${project.path}`, recorded_path: project.path,
       display_name: project.display_name, host: sessions.find(session => session.host)?.host || null,
       ambiguous_host: new Set(sessions.map(session => session.host || '')).size > 1,
       session_count: sessions.length, local_session_count: sessions.filter(session => !session.host).length,
-      remote_session_count: sessions.filter(session => session.host).length, synced_session_count: 0 };
+      remote_session_count: sessions.filter(session => session.host).length, synced_session_count: 0,
+    }));
   });
 }
-function previewReferences(workspaceId) {
+function previewProject(workspaceId) {
   const project = previewProjects().find(project => project.workspace_id === workspaceId);
   if (!project) throw 'Recorded workspace unavailable';
+  return project;
+}
+function previewReferences(workspaceId) {
+  const project = previewProject(workspaceId);
   const evidence = [], entry_positions = {};
-  for (const session of fixtures.sessions.filter(session => session.project === project.recorded_path)) {
+  for (const session of fixtures.sessions.filter(session => recordedWorkspaceId(session) === workspaceId)) {
     for (const [position, entry] of (fixtures.details[session.id]?.entries || []).entries()) {
       entry_positions[entry.id] = position;
       for (const tool of entry.tools || []) {
@@ -130,6 +144,8 @@ function previewActivity({ workspaceId, reportedPath, page }) {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const reviewStorageKey = storageKey(`preview-session-review-${fixtures.generatedAt || 'fixtures'}`);
+const previewLibraryIdentity = `preview-${encodeURIComponent(fixtures.generatedAt || 'fixtures')}`;
+const previewSessionNonce = id => Number(id).toString(16).padStart(32, '0');
 const reviews = (() => {
   try { return new Map(JSON.parse(localStorage.getItem(reviewStorageKey) || '[]')); }
   catch { return new Map(); }
@@ -345,8 +361,8 @@ const handlers = {
     return { project: data.project, files: paged.rows, has_more: paged.has_more, next_offset: paged.next_offset };
   },
   recorded_git: ({ workspaceId, page }) => {
-    const data = previewReferences(workspaceId);
-    const contexts = fixtures.sessions.filter(session => session.project === data.project.recorded_path && session.branch).map(session => ({ context_id: session.id, branch: session.branch, commit_sha: null, observed_at: null, source: { session_id: session.id, entry_id: null } }));
+    previewProject(workspaceId);
+    const contexts = fixtures.sessions.filter(session => recordedWorkspaceId(session) === workspaceId && session.branch).map(session => ({ context_id: session.id, branch: session.branch, commit_sha: null, observed_at: null, source: { session_id: session.id, entry_id: null } }));
     const paged = previewPage(contexts, page); return { contexts: paged.rows, entry_positions: {}, has_more: paged.has_more, next_offset: paged.next_offset };
   },
   inspect_git: () => Promise.reject('Local Git inspection is available only in the desktop app.'),
@@ -357,6 +373,11 @@ const handlers = {
   start_sync: () => ({ running: false, phase: 'complete', filesDone: 12, filesTotal: 12, errors: [] }),
   stop_sync: () => true,
   search_sessions: search,
+  get_recently_opened_sessions: ({ sessions }) => ({ sessions: sessions.flatMap(({ id, libraryIdentity, nonce }) => {
+    if (libraryIdentity !== previewLibraryIdentity || nonce !== previewSessionNonce(id)) return [];
+    const session = state.sessions.find(item => item.id === id && !item.archived && !item.is_subagent);
+    return session ? [{ id, title: session.title, cwd: session.cwd, project: session.project }] : [];
+  }) }),
   get_session_quick_look: quickLook,
   get_branch_sessions: branchSessions,
   developer_search: searchLinkedSessions,
@@ -368,7 +389,8 @@ const handlers = {
     const lastPage = Math.max(1, Math.ceil(total / size));
     const current = page === 'last' ? lastPage : Math.min(lastPage, Math.max(1, Number(page) || 1));
     const offset = (current - 1) * size;
-    return { ...detail, entries: detail.entries.slice(offset, offset + size), offset, limit: size, total };
+    const readToken = `s1:${previewLibraryIdentity}:0:0:${id}:${previewSessionNonce(id)}:0::0:reading2:page:${current}:limit:${size}`;
+    return { ...detail, readToken, entries: detail.entries.slice(offset, offset + size), offset, limit: size, total };
   },
   search_session_entries: ({ id, q, limit = '20', offset = '0' }) => {
     const detail = fixtures.details[id];

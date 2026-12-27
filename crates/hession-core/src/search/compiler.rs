@@ -344,6 +344,7 @@ pub(super) fn execute(
             score: row.get(9)?,
             archived: row.get(11)?,
             excerpt: None,
+            excerpt_source: None,
             highlights: Vec::new(),
             matching_locations: row
                 .get::<_, String>(10)?
@@ -388,21 +389,35 @@ pub(super) fn execute(
                 for (_, term) in &c.positives {
                     let literal = i32::from(query::is_literal(&term.value));
                     let sql=match r.visibility {
-                        SearchVisibility::AllIndexedText=>"SELECT substr(CASE WHEN e.id=?1 AND e.session_id=?4 THEN e.search_text END,max(1,_hession_visible_match_v1(CASE WHEN e.id=?1 AND e.session_id=?4 THEN e.search_text END,?2,?3)-120),480) FROM entry e WHERE e.id=?1 AND e.session_id=?4 AND _hession_visible_match_v1(CASE WHEN e.id=?1 AND e.session_id=?4 THEN e.search_text END,?2,?3)>0".to_owned(),
+                        SearchVisibility::AllIndexedText=>"SELECT substr(CASE WHEN e.id=?1 AND e.session_id=?4 THEN e.search_text END,max(1,_hession_visible_match_v1(CASE WHEN e.id=?1 AND e.session_id=?4 THEN e.search_text END,?2,?3)-120),480),NULL FROM entry e WHERE e.id=?1 AND e.session_id=?4 AND _hession_visible_match_v1(CASE WHEN e.id=?1 AND e.session_id=?4 THEN e.search_text END,?2,?3)>0".to_owned(),
                         SearchVisibility::Conversation=>{
                             let text=format!("CASE WHEN e.id=?1 AND e.session_id=?4 THEN CASE WHEN {} THEN CASE WHEN p.kind='text' THEN p.text END END END",visible_entry_predicate());
-                            format!("SELECT substr({text},max(1,_hession_visible_match_v1({text},?2,?3)-120),480) FROM entry e JOIN content_part p INDEXED BY sqlite_autoindex_content_part_1 ON p.entry_id=e.id WHERE e.id=?1 AND e.session_id=?4 AND {} AND p.kind='text' AND _hession_visible_match_v1({text},?2,?3)>0 ORDER BY p.ordinal LIMIT 1",visible_entry_predicate())
+                            format!("SELECT substr({text},max(1,_hession_visible_match_v1({text},?2,?3)-120),480),e.role FROM entry e JOIN content_part p INDEXED BY sqlite_autoindex_content_part_1 ON p.entry_id=e.id WHERE e.id=?1 AND e.session_id=?4 AND {} AND p.kind='text' AND _hession_visible_match_v1({text},?2,?3)>0 ORDER BY p.ordinal LIMIT 1",visible_entry_predicate())
                         },
                         SearchVisibility::MetadataOnly=>unreachable!(),
                     };
-                    let excerpt: Option<String> = conn
+                    let excerpt: Option<(String, Option<String>)> = conn
                         .query_row(
                             &sql,
                             rusqlite::params![id, term.value, literal, result.session_id],
-                            |row| row.get(0),
+                            |row| Ok((row.get(0)?, row.get(1)?)),
                         )
                         .optional()?;
-                    if let Some(excerpt) = excerpt {
+                    if let Some((mut excerpt, mut source)) = excerpt {
+                        if r.visibility == SearchVisibility::AllIndexedText {
+                            if let Some((part, role)) =
+                                indexed_part_excerpt(conn, id, result.session_id, term, literal)?
+                            {
+                                excerpt = part;
+                                source = Some(role);
+                            }
+                        }
+                        result.excerpt_source = match source.as_deref() {
+                            Some("user") => Some(SearchExcerptSource::User),
+                            Some("assistant") => Some(SearchExcerptSource::Agent),
+                            Some("tool_result") => Some(SearchExcerptSource::ToolOutput),
+                            _ => None,
+                        };
                         result.highlights = highlights(&excerpt, &c.positives);
                         result.excerpt = Some(excerpt);
                         break;
@@ -412,6 +427,38 @@ pub(super) fn execute(
         }
     }
     Ok(results)
+}
+fn indexed_part_excerpt(
+    conn: &Connection,
+    id: i64,
+    session_id: i64,
+    term: &Term,
+    literal: i32,
+) -> rusqlite::Result<Option<(String, String)>> {
+    use rusqlite::OptionalExtension;
+
+    // Indexed text can combine a user's message, tool output, and arguments in a
+    // single entry. Label an excerpt only when a matching structured part
+    // supplies those same indexed bytes.
+    let text = format!(
+        "CASE WHEN e.id=?1 AND e.session_id=?4 AND octet_length(p.text)<={} THEN p.text END",
+        bounds::MAX_TEXT_CELL
+    );
+    let matches = format!("_hession_visible_match_v1({text},?2,?3)");
+    let excerpt = format!("substr({text},max(1,{matches}-120),{EXCERPT_CHARS})");
+    let visible = visible_entry_predicate();
+    conn.prepare_cached(&format!(
+        "SELECT {excerpt},CASE WHEN p.kind='tool_result' THEN p.kind ELSE e.role END
+         FROM entry e JOIN content_part p INDEXED BY sqlite_autoindex_content_part_1 ON p.entry_id=e.id
+         WHERE e.id=?1 AND e.session_id=?4 AND (p.kind='tool_result' OR (p.kind='text' AND {visible}))
+         AND {matches}>0
+         AND instr(CASE WHEN e.id=?1 AND e.session_id=?4 THEN e.search_text END,{excerpt})>0
+         ORDER BY p.ordinal LIMIT 1"
+    ))?
+    .query_row(rusqlite::params![id, term.value, literal, session_id], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
+    .optional()
 }
 fn highlights(text: &str, terms: &[(usize, Term)]) -> Vec<HighlightSpan> {
     // Scalar-based lowercase keeps offsets valid even when Unicode case folds

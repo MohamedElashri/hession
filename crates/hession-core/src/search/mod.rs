@@ -164,6 +164,13 @@ pub struct HighlightSpan {
     pub start: usize,
     pub end: usize,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchExcerptSource {
+    User,
+    Agent,
+    ToolOutput,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
@@ -184,6 +191,8 @@ pub struct SearchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
     pub excerpt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt_source: Option<SearchExcerptSource>,
     pub highlights: Vec<HighlightSpan>,
     pub matching_locations: Vec<String>,
 }

@@ -33,7 +33,7 @@ export default function TranscriptExportDialog({
       </div>
       <ExportSelect label="Export scope" value={scope} disabled={busy || html} onChange={onScope} options={[
         { value: 'session', label: 'Selected session', disabled: !session },
-        { value: 'filtered', label: developerSearch ? 'Filtered view (Legacy search only)' : `Filtered view (all ${total.toLocaleString()} matches)`, disabled: developerSearch },
+        { value: 'filtered', label: developerSearch ? 'Filtered view (Legacy search only)' : total==null ? 'Filtered view' : `Filtered view (all ${total.toLocaleString()} matches)`, disabled: developerSearch },
         { value: 'library', label: 'Whole library' },
       ]}/>
       <ExportSelect label="Format" value={format} disabled={busy} onChange={onFormat} options={Object.entries(transcriptFormats).map(([value, item]) => ({
