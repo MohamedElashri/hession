@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Show the Files and Git navigation button only when the sidebar is collapsed into a drawer.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
