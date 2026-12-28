@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Folder, RefreshCw } from 'lucide-react';
 import { api } from '../api.js';
@@ -13,12 +13,18 @@ export default function TerminalSettings({ onBusyChange }) {
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [revision, setRevision] = useState(0);
+  const initialized = useRef(false);
   useEffect(() => {
     let cancelled = false;
     api('list_terminals').then(result => {
       if (cancelled) return;
-      setData(result); setTerminal(result.saved || 'default');
-      setPath(result.customPath || ''); setArgs((result.customArgs || TERMINAL_ARGUMENTS.generic).join('\n'));
+      setData(result);
+      if (!initialized.current) {
+        initialized.current = true;
+        setTerminal(result.saved || 'default');
+        setPath(result.customPath || '');
+        setArgs((result.customArgs || TERMINAL_ARGUMENTS.generic).join('\n'));
+      }
       setError('');
     }).catch(e => { if (!cancelled) setError(e.message); });
     return () => { cancelled = true; };

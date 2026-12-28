@@ -11,6 +11,7 @@
 - Keep the Refresh histories options menu within the window, with scrolling when the agent list is too tall.
 - Show refresh failures in the Settings section that started the refresh.
 - Keep rejected SSH host names in the input so they can be corrected.
+- Preserve unsaved terminal settings when discovering installed terminals again.
 
 ## [0.5.10] - 2026-12-27
 

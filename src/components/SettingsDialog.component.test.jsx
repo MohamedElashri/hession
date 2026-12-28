@@ -228,3 +228,24 @@ test('invalid SSH host names stay in the field for correction', async () => {
   await screen.findByRole('checkbox', { name: 'jenkins-runner' });
   await waitFor(() => expect(field.value).toBe(''));
 });
+
+test('rediscovering terminals refreshes choices without discarding the custom draft', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  let discoveries = 0;
+  api.mockImplementation(async (command, args) => command === 'list_terminals'
+    ? { saved: 'default', terminals: discoveries++ ? [{ id: 'terminal', label: 'New terminal', available: true }] : [] }
+    : handler(command, args));
+  mount('terminal');
+  await user.selectOptions(await screen.findByRole('combobox', { name: 'Terminal', exact: true }), 'custom');
+  await user.type(screen.getByRole('textbox', { name: 'Executable path' }), '/opt/draft-terminal');
+  const argumentsField = screen.getByRole('textbox', { name: /Launch arguments/ });
+  await user.clear(argumentsField);
+  await user.type(argumentsField, '--draft');
+  await user.click(screen.getByRole('button', { name: 'Discover again' }));
+
+  await screen.findByRole('option', { name: 'New terminal' });
+  expect(screen.getByRole('combobox', { name: 'Terminal', exact: true }).value).toBe('custom');
+  expect(screen.getByRole('textbox', { name: 'Executable path' }).value).toBe('/opt/draft-terminal');
+  expect(screen.getByRole('textbox', { name: /Launch arguments/ }).value).toBe('--draft');
+});
