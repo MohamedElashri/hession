@@ -28,7 +28,10 @@ export function PanelResize({ layout, setting, label, className = '' }) {
       const change = { ArrowLeft: -10, ArrowRight: 10 }[event.key];
       if (change != null || ['Home', 'End'].includes(event.key)) {
         event.preventDefault(); event.stopPropagation();
-        layout.update({ [setting]: event.key === 'Home' ? min : event.key === 'End' ? max : settings[setting] + change * (event.shiftKey ? 5 : 1) });
+        const preferredWidth = settings[setting];
+        const visibleWidth = event.currentTarget.previousElementSibling.getBoundingClientRect().width;
+        const startingWidth = change < 0 && visibleWidth ? visibleWidth : preferredWidth;
+        layout.update({ [setting]: event.key === 'Home' ? min : event.key === 'End' ? max : startingWidth + change * (event.shiftKey ? 5 : 1) });
       }
     }}/>;
 }

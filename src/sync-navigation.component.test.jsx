@@ -444,6 +444,17 @@ test('layout controls persist widths, keyboard resize panels, and preserve readi
   expect(JSON.parse(localStorage.getItem(storageKey('reading-layout')))).toEqual(expect.objectContaining({ listWidth: 410, headerHidden: true, fullWidth: true }));
 });
 
+test('keyboard resizing starts at the visible pane width when the window caps it', async () => {
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'First session' });
+  const separator = screen.getByRole('separator', { name: 'Session list width' });
+  vi.spyOn(separator.previousElementSibling, 'getBoundingClientRect').mockReturnValue({ width: 320 });
+
+  fireEvent.keyDown(separator, { key: 'ArrowLeft' });
+
+  expect(document.querySelector('.app-shell').style.getPropertyValue('--list-w')).toBe('310px');
+});
+
 test('a background refresh reuses the selected transcript and retains the list on transient query failure', async () => {
   const user=userEvent.setup(); const handler=api.getMockImplementation(); let refreshing=false;
   api.mockImplementation(async(command,args)=>{
