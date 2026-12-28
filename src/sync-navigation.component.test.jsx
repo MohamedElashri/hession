@@ -461,6 +461,28 @@ test('Browse sessions returns keyboard focus to an unfiltered session card', asy
   expect(card.getAttribute('aria-current')).toBeNull();
 });
 
+test('full log filter counts exclude output already displayed inside a tool call', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  const entries = [
+    { id: 1, ordinal: 0, role: 'assistant', kind: 'message', parts: [{ kind: 'text', text: 'Running command' }],
+      tools: [{ id: 101, tool_name: 'exec_command', call_id: 'call', result_text: 'Output in tool card' }] },
+    { id: 2, ordinal: 1, role: 'tool', kind: 'message', tools: [],
+      parts: [{ kind: 'tool_result', data_json: '{"tool_use_id":"call"}', text: 'Output in tool card' }] },
+  ];
+  api.mockImplementation(async (command, args) => command === 'get_session'
+    ? { ...await handler(command, args), entries, total: entries.length } : handler(command, args));
+
+  render(boot.tree);
+  await user.click(await screen.findByRole('tab', { name: 'Full log' }));
+  const filters = within(screen.getByRole('group', { name: 'Filter transcript entries' }));
+  expect(filters.getByRole('button', { name: /^All/ }).textContent).toBe('All1');
+  const tools = filters.getByRole('button', { name: /^Tools/ });
+  expect(tools.textContent).toBe('Tools1');
+  await user.click(tools);
+  expect(within(screen.getByRole('region', { name: 'Transcript' })).getAllByRole('article')).toHaveLength(1);
+});
+
 test('focus mode restores the surrounding layout and keeps the same transcript and page', async () => {
   const user = userEvent.setup();
   render(boot.tree);
