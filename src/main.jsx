@@ -126,7 +126,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const [reviewRevision,setReviewRevision]=useState(0);
   const [includeSubagents,setIncludeSubagents]=useState(false);
   const [annotationBusy,setAnnotationBusy]=useState(false);
-  const [exportOpen,setExportOpen]=useState(false),[exportScope,setExportScope]=useState('filtered'),[exportFormat,setExportFormat]=useState('markdown'),[exportBusy,setExportBusy]=useState(false);
+  const [exportOpen,setExportOpen]=useState(false),[preferredExportScope,setPreferredExportScope]=useState('filtered'),[exportFormat,setExportFormat]=useState('markdown'),[exportBusy,setExportBusy]=useState(false);
+  const exportScope=exportFormat==='html'?'session':preferredExportScope;
   const [exportProgress,setExportProgress]=useState({phase:'',done:0,total:0}),[exportStopping,setExportStopping]=useState(false);
   const [includeExportTools,setIncludeExportTools]=useState(false),[exportError,setExportError]=useState('');
   const [includeRawExport,setIncludeRawExport]=useState(false);
@@ -616,7 +617,6 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const closeTranscriptExport=()=>{setExportOpen(false);setIncludeExportTools(false);setIncludeRawExport(false);setExportStopped(false);setExportError('');};
   const changeExportFormat=format=>{
     setExportFormat(format);setIncludeExportTools(false);setIncludeRawExport(false);setExportStopped(false);setExportError('');
-    if(format==='html')setExportScope('session');
   };
 
   const startSync=useCallback(async({mode='incremental',agent=''}={})=>{
@@ -1193,7 +1193,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                         ...(Number.isSafeInteger(detail.session.workspace_id)&&detail.session.workspace_id>0?
                           [{label:'Files and Git for this workspace',Icon:FileCode2,run:()=>openWorkspaceFiles(detail.session.workspace_id)}]:[]),
                         {label:'Open in VS Code',Icon:Code2,run:openInEditor,title:detail.session.host?`Open the workspace on ${detail.session.host} with VS Code Remote-SSH`:undefined},
-                        {label:'Export this session',Icon:Download,run:()=>{setExportScope('session');setExportOpen(true);}},
+                        {label:'Export this session',Icon:Download,run:()=>{setPreferredExportScope('session');setExportOpen(true);}},
                         ...(optionalFeatures.continuationEnabled?[{label:'Continue in...',Icon:ArrowRight,run:()=>startContinuation()}]:[]),
                       ]}/>
                   </div>
@@ -1264,7 +1264,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     </main>
     {exportOpen&&<TranscriptExportDialog dialogRef={exportDialogRef} scope={exportScope} format={exportFormat} busy={exportBusy} stopping={exportStopping} stopped={exportStopped} progress={exportProgress}
       developerSearch={developerSearchActive} total={currentListLoaded&&!currentListError?total:null} session={!isDetailLoading?detail?.session:null} includeStats={includeStats} includeTools={includeExportTools} includeRaw={includeRawExport} error={exportError}
-      onScope={scope=>{setExportScope(scope);setExportError('');}} onFormat={changeExportFormat} onTools={setIncludeExportTools} onRaw={setIncludeRawExport}
+      onScope={scope=>{setPreferredExportScope(scope);setExportError('');}} onFormat={changeExportFormat} onTools={setIncludeExportTools} onRaw={setIncludeRawExport}
       onStats={value=>{setIncludeStats(value);try{localStorage.setItem(storageKey('export-stats'),String(value));}catch{setExportError('Could not save the export preference.');}}}
       onSave={runExport} onStop={stopExport} onClose={closeTranscriptExport}/>}
     {resumeSession&&<ResumeDialog session={resumeSession} onClose={()=>setResumeSession(null)}

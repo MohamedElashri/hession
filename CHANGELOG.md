@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Restore the chosen transcript export scope after switching back from HTML.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
