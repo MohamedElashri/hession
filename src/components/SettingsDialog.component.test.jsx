@@ -201,3 +201,30 @@ test('opening bundled guides and following their links stays inside the offline 
   expect(api.mock.calls.every(([command]) => ['get_optional_features', 'get_device_sync_settings'].includes(command))).toBe(true);
   expect(window.location.hash).toBe('');
 });
+
+test('invalid SSH host names stay in the field for correction', async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+  let hosts = [];
+  invoke.mockImplementation(async (command, args) => {
+    if (command === 'get_remote_hosts') return { hosts, suggestions: [], tools: { ssh: true, rsync: true } };
+    if (command === 'set_remote_hosts') {
+      if (args.hosts.some(host => host.name.includes(' '))) throw new Error('Invalid SSH host name');
+      hosts = args.hosts.map(host => ({ ...host, agents: [] }));
+      return { ok: true };
+    }
+    throw new Error(`Unexpected IPC call: ${command}`);
+  });
+  mount('remotes');
+  const field = await screen.findByRole('textbox', { name: 'SSH host' });
+  await user.type(field, 'jenkins runner');
+  await user.click(screen.getByRole('button', { name: 'Add' }));
+  await screen.findByText('Invalid SSH host name');
+  expect(field.value).toBe('jenkins runner');
+
+  await user.clear(field);
+  await user.type(field, 'jenkins-runner');
+  await user.click(screen.getByRole('button', { name: 'Add' }));
+  await screen.findByRole('checkbox', { name: 'jenkins-runner' });
+  await waitFor(() => expect(field.value).toBe(''));
+});

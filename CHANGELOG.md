@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep rejected SSH host names in the input so they can be corrected.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
