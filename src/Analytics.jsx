@@ -1393,12 +1393,12 @@ function PriceOverridesSection({
     setEditingKey(null); setFormError('');
   };
 
-  const fillForm = (o) => {
+  const fillForm = (o, editing = true) => {
     setProvider(o.provider || ''); setModelId(o.modelId || '');
     setDisplayName(o.displayName && o.displayName !== o.modelId ? o.displayName : '');
     setInPrice(String(o.inPer1M ?? '')); setOutPrice(String(o.outPer1M ?? ''));
     setCachePrice(String(o.cachePer1M ?? ''));
-    setEditingKey(overrideKey(o)); setFormError('');
+    setEditingKey(editing ? overrideKey(o) : null); setFormError('');
   };
 
   // Prefill the form from a model seen in sessions (effective rate included).
@@ -1413,7 +1413,7 @@ function PriceOverridesSection({
       inPer1M: m.pricing?.inPer1M ?? '',
       outPer1M: m.pricing?.outPer1M ?? '',
       cachePer1M: m.pricing?.cachePer1M ?? '',
-    });
+    }, m.pricing?.source === 'custom');
   };
 
   const handleSubmit = async (e) => {
@@ -1481,6 +1481,7 @@ function PriceOverridesSection({
               onChange={(e) => setProvider(e.target.value)}
               placeholder="blank = all providers"
               aria-label="Override provider (optional)"
+              disabled={editingKey !== null}
             />
           </label>
           <label className="override-field">
