@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the active Analytics filters when a refresh or pricing update finishes.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
