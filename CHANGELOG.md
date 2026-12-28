@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Require explicit input and output prices when saving an Analytics price override.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
