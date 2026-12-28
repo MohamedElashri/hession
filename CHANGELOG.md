@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Open Settings help pages at the top and focus the new guide heading.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
