@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Improved
+
+- Organize private sync upload settings into a workspace checklist with session counts and separate download-only guidance.
+
+### Fixed
+
+- Keep the Refresh histories options menu within the window, with scrolling when the agent list is too tall.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
