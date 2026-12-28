@@ -138,6 +138,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .export-heading h2 { display: flex; align-items: center; gap: 9px; font-size: var(--text-lg); font-weight: 600; }
 .export-dialog p, .data-dialog p { color: var(--text-2); font-size: var(--text-md); line-height: 1.55; margin: 0 0 14px; }
 .export-actions, .data-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.export-actions button[aria-disabled="true"] { opacity: .5; cursor: default; }
 
 /* Notices */
 .notice, .error-strip, .data-status, .data-error, .data-success, .data-warning {

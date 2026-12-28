@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep keyboard focus in the transcript export dialog while an export is running or stopping.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
