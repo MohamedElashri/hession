@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep an explicitly opened session visible while paging through the library, including the first session shown on startup.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

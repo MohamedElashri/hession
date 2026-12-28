@@ -49,6 +49,25 @@ beforeEach(() => {
   });
 });
 
+test('clicking the automatically opened session keeps its transcript when browsing another list page', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  api.mockImplementation((command, args) => command === 'search_sessions'
+    ? Promise.resolve({ sessions: [sessions[Number(args.offset) === 0 ? 0 : 1]], total: 21 })
+    : handler(command, args));
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'First session' });
+  const detailReads = () => api.mock.calls.filter(([command]) => command === 'get_session').length;
+  const initialReads = detailReads();
+
+  await user.click(screen.getByRole('button', { name: /^Codex.*First session/ }));
+  await user.click(screen.getByRole('button', { name: 'Next page' }));
+  await screen.findByRole('button', { name: /^Claude Code.*Selected session/ });
+
+  expect(screen.getByRole('heading', { name: 'First session' })).toBeTruthy();
+  expect(detailReads()).toBe(initialReads);
+});
+
 test('a 126-page transcript opens either end and jumps to a numbered page with one read', async () => {
   const user = userEvent.setup();
   const handler = api.getMockImplementation();
