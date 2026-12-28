@@ -65,6 +65,25 @@ test('choosing a primary view dismisses the narrow navigation drawer', async () 
   }
 });
 
+test('clicking the automatically opened session keeps its transcript when browsing another list page', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  api.mockImplementation((command, args) => command === 'search_sessions'
+    ? Promise.resolve({ sessions: [sessions[Number(args.offset) === 0 ? 0 : 1]], total: 21 })
+    : handler(command, args));
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'First session' });
+  const detailReads = () => api.mock.calls.filter(([command]) => command === 'get_session').length;
+  const initialReads = detailReads();
+
+  await user.click(screen.getByRole('button', { name: /^Codex.*First session/ }));
+  await user.click(screen.getByRole('button', { name: 'Next page' }));
+  await screen.findByRole('button', { name: /^Claude Code.*Selected session/ });
+
+  expect(screen.getByRole('heading', { name: 'First session' })).toBeTruthy();
+  expect(detailReads()).toBe(initialReads);
+});
+
 test('a 126-page transcript opens either end and jumps to a numbered page with one read', async () => {
   const user = userEvent.setup();
   const handler = api.getMockImplementation();
@@ -100,6 +119,29 @@ test('a 126-page transcript opens either end and jumps to a numbered page with o
   await screen.findByText('Reply from page 1');
   expect(api.mock.calls.filter(([command]) => command === 'get_session').map(([, args]) => args.page))
     .toEqual(['1', 'last', '125', '73', '1']);
+});
+
+test('transcript view tabs support arrow keys, Home and End with a single tab stop', async () => {
+  const user = userEvent.setup();
+  render(boot.tree);
+  const tabs = within(await screen.findByRole('tablist', { name: 'Transcript view' }));
+  const conversation = tabs.getByRole('tab', { name: 'Conversation' });
+  const prompts = tabs.getByRole('tab', { name: /^Prompts/ });
+  const log = tabs.getByRole('tab', { name: 'Full log' });
+  expect([conversation, prompts, log].map(tab => tab.tabIndex)).toEqual([0, -1, -1]);
+
+  conversation.focus();
+  await user.keyboard('{ArrowRight}');
+  expect(document.activeElement).toBe(prompts);
+  expect(prompts.getAttribute('aria-selected')).toBe('true');
+
+  await user.keyboard('{End}');
+  expect(document.activeElement).toBe(log);
+  expect([conversation, prompts, log].map(tab => tab.tabIndex)).toEqual([-1, -1, 0]);
+
+  await user.keyboard('{Home}{ArrowLeft}');
+  expect(document.activeElement).toBe(log);
+  expect(log.getAttribute('aria-selected')).toBe('true');
 });
 
 test('Jump to latest reaches the end of Full log from a numbered final page and can be used again', async () => {
@@ -415,6 +457,48 @@ test('session search opens on demand and Escape returns focus to the search butt
   expect(screen.getByRole('button', { name: 'Exit focus' })).toBeTruthy();
 });
 
+test('Browse sessions returns keyboard focus to an unfiltered session card', async () => {
+  const user = userEvent.setup();
+  window.matchMedia.mockImplementation(query => ({
+    matches: query === '(max-width: 760px)',
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  render(boot.tree);
+  const card = await screen.findByRole('button', { name: /^Claude Code.*Selected session/ });
+  const list = screen.getByRole('region', { name: 'Session list' });
+  vi.spyOn(list, 'getClientRects').mockReturnValue([{ height: 600 }]);
+
+  await user.click(card);
+  await screen.findByRole('heading', { name: 'Selected session' });
+  await user.click(screen.getByRole('button', { name: 'Browse sessions' }));
+
+  expect(document.activeElement).toBe(card);
+  expect(card.getAttribute('aria-current')).toBeNull();
+});
+
+test('full log filter counts exclude output already displayed inside a tool call', async () => {
+  const user = userEvent.setup();
+  const handler = api.getMockImplementation();
+  const entries = [
+    { id: 1, ordinal: 0, role: 'assistant', kind: 'message', parts: [{ kind: 'text', text: 'Running command' }],
+      tools: [{ id: 101, tool_name: 'exec_command', call_id: 'call', result_text: 'Output in tool card' }] },
+    { id: 2, ordinal: 1, role: 'tool', kind: 'message', tools: [],
+      parts: [{ kind: 'tool_result', data_json: '{"tool_use_id":"call"}', text: 'Output in tool card' }] },
+  ];
+  api.mockImplementation(async (command, args) => command === 'get_session'
+    ? { ...await handler(command, args), entries, total: entries.length } : handler(command, args));
+
+  render(boot.tree);
+  await user.click(await screen.findByRole('tab', { name: 'Full log' }));
+  const filters = within(screen.getByRole('group', { name: 'Filter transcript entries' }));
+  expect(filters.getByRole('button', { name: /^All/ }).textContent).toBe('All1');
+  const tools = filters.getByRole('button', { name: /^Tools/ });
+  expect(tools.textContent).toBe('Tools1');
+  await user.click(tools);
+  expect(within(screen.getByRole('region', { name: 'Transcript' })).getAllByRole('article')).toHaveLength(1);
+});
+
 test('focus mode restores the surrounding layout and keeps the same transcript and page', async () => {
   const user = userEvent.setup();
   render(boot.tree);
@@ -458,6 +542,17 @@ test('layout controls persist widths, keyboard resize panels, and preserve readi
   expect(document.querySelector('.app-shell').classList.contains('reader-header-hidden')).toBe(true);
   expect(screen.getByRole('region', { name: 'Transcript' })).toBe(transcript);
   expect(JSON.parse(localStorage.getItem(storageKey('reading-layout')))).toEqual(expect.objectContaining({ listWidth: 410, headerHidden: true, fullWidth: true }));
+});
+
+test('keyboard resizing starts at the visible pane width when the window caps it', async () => {
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'First session' });
+  const separator = screen.getByRole('separator', { name: 'Session list width' });
+  vi.spyOn(separator.previousElementSibling, 'getBoundingClientRect').mockReturnValue({ width: 320 });
+
+  fireEvent.keyDown(separator, { key: 'ArrowLeft' });
+
+  expect(document.querySelector('.app-shell').style.getPropertyValue('--list-w')).toBe('310px');
 });
 
 test('a background refresh reuses the selected transcript and retains the list on transient query failure', async () => {

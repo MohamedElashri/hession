@@ -65,9 +65,15 @@ export default function MessageBookmarks({ entry, onClose, onOpen, onSaved }) {
   }
 
   function closeEditor() {
+    const editedIndex = bookmarks.findIndex(bookmark => bookmark.key === editing?.key);
     setEditing(null);
     setError('');
-    requestAnimationFrame(() => dialog.current?.querySelector('.message-bookmark-open, .export-heading button')?.focus());
+    requestAnimationFrame(() => {
+      const editButton = dialog.current?.querySelectorAll('.message-bookmark-edit')[editedIndex];
+      const firstBookmark = dialog.current?.querySelector('.message-bookmark-open');
+      const closeButton = dialog.current?.querySelector('.export-heading button');
+      (editButton || firstBookmark || closeButton)?.focus();
+    });
   }
 
   function finish(bookmark) {
@@ -116,7 +122,7 @@ export default function MessageBookmarks({ entry, onClose, onOpen, onSaved }) {
           <strong>{bookmarkTitle(bookmark)}</strong>
           <span>{bookmark.title || 'Untitled session'} · {familyLabel(bookmark.agent)}{bookmark.host && <> · {bookmark.host}</>}</span>
         </button>
-        <button type="button" className="icon-button" disabled={busy} title="Edit bookmark" aria-label={`Edit bookmark ${bookmarkTitle(bookmark)}`}
+        <button type="button" className="icon-button message-bookmark-edit" disabled={busy} title="Edit bookmark" aria-label={`Edit bookmark ${bookmarkTitle(bookmark)}`}
           onClick={() => { setEditing(bookmark); setLabel(bookmark.label); setError(''); }}><Pencil size={14}/></button>
       </li>)}
     </ul>}

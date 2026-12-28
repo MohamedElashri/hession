@@ -128,3 +128,17 @@ test('groups metadata and tags and keeps archive and restore available', async (
   await screen.findByRole('button', { name: 'Archive session' });
   expect(handlers.onChange).toHaveBeenCalledWith(8, 'archive', expect.objectContaining({ archived: false }));
 });
+
+test('shows why a tag was rejected and keeps the entered tag available to edit', async () => {
+  const user = userEvent.setup();
+  const handlers = mount();
+  handlers.onChangeTags.mockRejectedValueOnce(new Error('Use at most 50 tags per session'));
+
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+  const editor = screen.getByRole('textbox', { name: 'New session tag' });
+  await user.type(editor, 'frontend');
+  await user.click(screen.getByRole('button', { name: 'Add tag' }));
+
+  expect((await screen.findByRole('alert')).textContent).toBe('Use at most 50 tags per session');
+  expect(editor.value).toBe('frontend');
+});

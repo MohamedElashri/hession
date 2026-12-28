@@ -16,6 +16,15 @@
 - Keep the active Analytics filters when a refresh or pricing update finishes.
 - Keep the provider and model fixed while editing a saved Analytics price override.
 - Submit the Analytics price override form with Enter.
+- Make keyboard shrinking start from the visible pane width when the window limits its size.
+- Keep keyboard focus on the pagination controls while loading another page of conversation search results.
+- Let readers switch transcript views with the arrow, Home, and End keys.
+- Return keyboard focus to the opened session when browsing the unfiltered list from a narrow reader.
+- Keep an explicitly opened session visible while paging through the library, including the first session shown on startup.
+- Refresh open conversation search results when the transcript changes so matches open the current messages.
+- Count folded tool results once in Full log filter badges.
+- Return keyboard focus to the edited bookmark when closing its editor.
+- Show tag validation errors in Session details while keeping the entered tag.
 
 ## [0.5.10] - 2026-12-27
 

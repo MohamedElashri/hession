@@ -63,6 +63,11 @@ import { parseDate, filterSince, calendarDayDifference } from './dates.js';
 import { agentColors, familyLabel, shortPath } from './labels.js';
 
 const PAGE_SIZE=20;
+const TRANSCRIPT_VIEWS=[
+  {id:'conversation',label:'Conversation',Icon:MessageSquareText},
+  {id:'prompts',label:'Prompts',Icon:User},
+  {id:'log',label:'Full log',Icon:Layers3},
+];
 const sessionReaderKey=navigation=>navigation.view==='sessions'&&navigation.selected!=null?String(navigation.selected):null;
 function matchesTranscriptToken(readToken, targetToken) {
   if (!targetToken) return true;
@@ -199,6 +204,15 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     setPreferredTranscriptView(next);setTranscriptViewOverride(null);
     try{localStorage.setItem(storageKey('transcript-view'),next);}catch{/* preference only */}
   };
+  const handleTranscriptTabKey=(event,index)=>{
+    if(event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;
+    const count=TRANSCRIPT_VIEWS.length;
+    const next={ArrowLeft:(index+count-1)%count,ArrowRight:(index+1)%count,Home:0,End:count-1}[event.key];
+    if(next===undefined)return;
+    event.preventDefault();
+    chooseTranscriptView(TRANSCRIPT_VIEWS[next].id);
+    event.currentTarget.parentElement.children[next].focus();
+  };
   const [detailPage,setDetailPage]=useState(()=>restorePosition?.page??1); // 1-based, or 'last'.
   const transcriptRef=useRef(null),pageScroll=useRef(null);
   const rememberReading=useRef(()=>{}),restoredReading=useRef(null);
@@ -207,6 +221,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     setTranscriptViewOverride(next);
   };
   const [searchTarget,setSearchTarget]=useState(null);
+  // Search anchors depend on the session revision, without page or shared metadata counters.
+  const transcriptSearchRevision=detail?.readToken?.split(':',7).join(':');
   const searchSnapshotMatches=matchesTranscriptToken(detail?.readToken,searchTarget?.sessionToken);
   const searchEntry=searchSnapshotMatches?(searchTarget?.entryId??null):null;
   const scrolledTarget=useRef(null);
@@ -265,7 +281,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   if(pageFilterKey!==filterKey){setPageFilterKey(filterKey);setPage(0);}
   const listRequestKey=JSON.stringify([filterKey,page]);
   const [loadedListKey,setLoadedListKey]=useState(null),[listFailure,setListFailure]=useState(null);
-  const navigate=useCallback((patch,{replace=false,focusResults=false}={})=>{
+  const navigate=useCallback((patch,{replace=false,focusResults=false,focusSessionId=null}={})=>{
     const current=navigationRef.current;
     const next={...current,...patch};
     if(sessionReaderKey(current)!==sessionReaderKey(next)){
@@ -276,7 +292,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     }
     if(current.view==='sessions'&&next.view!=='sessions'&&current.selected==null)rememberResults.current();
     if(next.view==='sessions'&&(current.view!=='sessions'||focusResults)){
-      setResultReturn({scope:resultScopeRef.current,focus:focusResults});
+      setResultReturn({scope:resultScopeRef.current,focus:focusResults,focusSessionId});
     }
     writeNavigation(next,{replace});
     navigationRef.current=next;
@@ -292,7 +308,9 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   };
   const selectSession=useCallback(sessionId=>{
     const id=String(sessionId);
-    if(navigationRef.current.view==='sessions'&&String(navigationRef.current.selected)===id){
+    const current=navigationRef.current;
+    if(current.view==='sessions'&&String(current.selected)===id){
+      if(!current.selectionExplicit)navigate({selectionExplicit:true},{replace:true});
       if(detailCache.current?.id===id&&detailCache.current.token)rememberOpenedSession(id,detailCache.current.token);
       else pendingRecentSession.current=id;
       return;
@@ -548,7 +566,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       setSearchRevision(value=>value+1);
       await Promise.all([loadSessions({silent:true}),loadMeta({silent:true})]);
       return true;
-    }catch(e){setNotice(e.message);return false;}finally{setAnnotationBusy(false);}
+    }finally{setAnnotationBusy(false);}
   };
   const toggleSessionStar=async(session)=>{
     const id=session.id;
@@ -658,34 +676,35 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const groups=useMemo(()=>{
     const out=[];let key='';for(const s of sessions){const k=(parseDate(s.last_event_at||s.started_at)?.toDateString()||'Date unavailable');if(k!==key){key=k;out.push({label:relativeDate(s.last_event_at||s.started_at),items:[]});}out.at(-1).items.push(s);}return out;
   },[sessions]);
-  const entryCounts=useMemo(()=>{
-    const entries=detail?.entries||[];
-    let user=0,assistant=0,tool=0,event=0;
-    for(const e of entries){
-      if(hasToolActivity(e))tool++;
-      if(isTypedPrompt(e))user++;
-      else if(e.role==='assistant')assistant++;
-      if(isSessionEvent(e))event++;
-    }
-    return{all:entries.length,user,assistant,tool,event};
-  },[detail]);
-  const detailEntries=useMemo(()=>{
+  const fullLogEntries=useMemo(()=>{
     const entries=detail?.entries||[];
     // Tool results are already shown inside their call's card; hide the
     // standalone result entry when its call (with output) is on this page.
     const shownResults=new Set(entries.flatMap(e=>(e.tools||[]).filter(t=>t.call_id&&t.result_text).map(t=>t.call_id)));
     const resultId=p=>{try{const d=JSON.parse(p.data_json||'{}');return d.tool_use_id||d.call_id;}catch{return null;}};
     const duplicateResult=e=>e.parts?.length>0&&e.parts.every(p=>p.kind==='tool_result'&&shownResults.has(resultId(p)));
-    return entries.filter(e=>{
+    return entries.filter(e=>e.id===searchEntry||e.deferred||!duplicateResult(e));
+  },[detail,searchEntry]);
+  const entryCounts=useMemo(()=>{
+    let user=0,assistant=0,tool=0,event=0;
+    for(const e of fullLogEntries){
+      if(hasToolActivity(e))tool++;
+      if(isTypedPrompt(e))user++;
+      else if(e.role==='assistant')assistant++;
+      if(isSessionEvent(e))event++;
+    }
+    return{all:fullLogEntries.length,user,assistant,tool,event};
+  },[fullLogEntries]);
+  const detailEntries=useMemo(()=>{
+    return fullLogEntries.filter(e=>{
       if(e.id===searchEntry||e.deferred)return true;
-      if(duplicateResult(e))return false;
       if(entryFilter==='user')return isTypedPrompt(e);
       if(entryFilter==='assistant')return e.role==='assistant';
       if(entryFilter==='tool')return hasToolActivity(e);
       if(entryFilter==='event')return isSessionEvent(e);
       return true;
     });
-  },[detail,entryFilter,searchEntry]);
+  },[fullLogEntries,entryFilter,searchEntry]);
   useLayoutEffect(()=>{
     if(detailLoading||!searchTarget||scrolledTarget.current===searchTarget)return;
     if(!searchSnapshotMatches){
@@ -908,19 +927,20 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   };
   const restoreResults=useCallback(()=>{
     if(view!=='sessions'||!resultReturn||restoredResults.current===resultReturn)return;
-    if(resultReturn.scope!==resultScope||!resultScope){
+    if(resultReturn.scope!==resultScope||(!resultScope&&resultReturn.focusSessionId==null)){
       restoredResults.current=resultReturn;return;
     }
     const list=resultsSection.current?.querySelector('[data-session-list]');
     if(!list?.getClientRects().length||list.getAttribute('aria-busy')==='true')return;
-    const saved=searchNavigation.readViewport(resultScope);
+    const saved=resultScope?searchNavigation.readViewport(resultScope):null;
     restoredResults.current=resultReturn;
     if(saved)list.scrollTop=saved.scrollTop;
     if(resultReturn.focus){
+      const focusKey=resultScope?saved?.focusKey:`${resultReturn.focusSessionId}:session`;
       const target=[...list.querySelectorAll('[data-search-result]')].find(row=>
-        row.dataset.searchResult===saved?.focusKey&&row.getAttribute('aria-disabled')!=='true');
+        row.dataset.searchResult===focusKey&&row.getAttribute('aria-disabled')!=='true');
       const retry=resultsSection.current.querySelector('.developer-search-feedback[role="alert"] button, .library-read-error button');
-      (target||retry||list).focus({preventScroll:true});
+      (target||retry||list).focus({preventScroll:Boolean(resultScope)});
     }
   },[view,resultReturn,resultScope,searchNavigation]);
   useLayoutEffect(()=>{restoreResults();},[restoreResults,selected,layoutFlags,listPending]);
@@ -930,7 +950,10 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const sessionUnavailable=()=>view!=='sessions'||!hasSelectedDetail||isDetailLoading?'Open a loaded session first.':null;
   const openTranscriptSearch=()=>{readingLayout.update({searchVisible:true},{persist:false});focusAfterRender('[aria-label="Search this session"]');};
   const closeTranscriptSearch=()=>{readingLayout.update({searchVisible:false},{persist:false});focusAfterRender('.reader-search-button');};
-  const browseSessionsFromReader=()=>{readingLayout.update({focusMode:false,listHidden:false,searchVisible:false});navigate({selected:null,selectionExplicit:true},{focusResults:true});};
+  const browseSessionsFromReader=()=>{
+    readingLayout.update({focusMode:false,listHidden:false,searchVisible:false});
+    navigate({selected:null,selectionExplicit:true},{focusResults:true,focusSessionId:selected});
+  };
   const backToSessionFromFiles=()=>{
     navigate({view:'sessions'},{focusResults:true});
     if(!resultScope)focusAfterRender('.detail-column','.main-panel');
@@ -1201,10 +1224,15 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                       ]}/>
                   </div>
                 </header>
-                {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
+                {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id}
+                  revision={transcriptSearchRevision} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
                 <div className="transcript-toolbar" role="group" aria-label="Transcript controls">
                   <div className="segmented" role="tablist" aria-label="Transcript view">
-                    {[['conversation','Conversation',<MessageSquareText size={12} key="c"/>],['prompts','Prompts',<User size={12} key="p"/>],['log','Full log',<Layers3 size={12} key="l"/>]].map(([key,label,icon])=><button key={key} role="tab" aria-selected={transcriptView===key} className={`transcript-toggle ${transcriptView===key?'active':''}`} onClick={()=>chooseTranscriptView(key)}>{icon}{label}{key==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}</button>)}
+                    {TRANSCRIPT_VIEWS.map(({id,label,Icon},index)=><button type="button" key={id} role="tab" aria-selected={transcriptView===id}
+                      tabIndex={transcriptView===id?0:-1} className={`transcript-toggle ${transcriptView===id?'active':''}`}
+                      onClick={()=>chooseTranscriptView(id)} onKeyDown={event=>handleTranscriptTabKey(event,index)}>
+                      <Icon size={12}/>{label}{id==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}
+                    </button>)}
                   </div>
                   {transcriptView==='conversation'&&<button type="button" className="text-button catch-up-button" aria-haspopup="dialog" onClick={()=>setReaderDialog('catch-up')}><BookOpen size={14}/>Catch up</button>}
                   {transcriptView==='log'&&<div className="transcript-filters segmented" role="group" aria-label="Filter transcript entries">

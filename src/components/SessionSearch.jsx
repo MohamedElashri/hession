@@ -13,22 +13,27 @@ function Excerpt({ text }) {
   });
 }
 
-export default function SessionSearch({ sessionId, onOpen, onClose }) {
+export default function SessionSearch({ sessionId, revision, onOpen, onClose }) {
   const [query, setQuery] = useState('');
-  const [page, setPage] = useState(0);
+  const [pagination, setPagination] = useState({ page: 0, revision });
+  const page = pagination.revision === revision ? pagination.page : 0;
+  const setPage = next => setPagination({ page: next, revision });
   const [result, setResult] = useState(null);
   useEffect(() => {
     if (!query.trim()) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       api('search_session_entries', { id: String(sessionId), q: query, limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) })
-        .then(data => { if (!cancelled) setResult({ ...data, query, page }); })
-        .catch(error => { if (!cancelled) setResult({ error: error.message, query, page }); });
+        .then(data => { if (!cancelled) setResult({ ...data, query, page, revision }); })
+        .catch(error => { if (!cancelled) setResult({ error: error.message, query, page, revision }); });
     }, 180);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, page, sessionId]);
-  const current = result?.query === query && result?.page === page ? result : null;
+  }, [query, page, sessionId, revision]);
+  const current = result?.query === query && result?.page === page && result?.revision === revision ? result : null;
   const changeQuery = value => { setQuery(value); setPage(0); setResult(null); };
+  const pageCount = Math.ceil((result?.total || 0) / PAGE_SIZE);
+  const canGoBack = Boolean(current) && page > 0;
+  const canGoForward = Boolean(current) && page + 1 < pageCount;
   return <div className="session-search" id="session-search-panel" onKeyDown={event => {
     if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
       event.preventDefault(); event.stopPropagation(); onClose();
@@ -46,10 +51,12 @@ export default function SessionSearch({ sessionId, onOpen, onClose }) {
       {current?.entries?.map(entry => <button type="button" className="session-search-hit" key={entry.id} onClick={() => onOpen({ ...entry, sessionToken: current.sessionToken })}>
         <strong>{entry.role || entry.kind} · Open in full log</strong><span><Excerpt text={entry.excerpt}/></span>
       </button>)}
-      {current?.total > PAGE_SIZE && <nav className="pagination-controls" aria-label="Session search pages">
-        <button type="button" aria-label="Previous search results" disabled={!page} onClick={() => setPage(page - 1)}><ChevronLeft size={14}/></button>
-        <span>Page {page + 1} of {Math.ceil(current.total / PAGE_SIZE)}</span>
-        <button type="button" aria-label="Next search results" disabled={(page + 1) * PAGE_SIZE >= current.total} onClick={() => setPage(page + 1)}><ChevronRight size={14}/></button>
+      {pageCount > 1 && <nav className="pagination-controls" aria-label="Session search pages">
+        <button type="button" aria-label="Previous search results" aria-disabled={!canGoBack}
+          onClick={() => { if (canGoBack) setPage(page - 1); }}><ChevronLeft size={14}/></button>
+        <span>Page {page + 1} of {pageCount}</span>
+        <button type="button" aria-label="Next search results" aria-disabled={!canGoForward}
+          onClick={() => { if (canGoForward) setPage(page + 1); }}><ChevronRight size={14}/></button>
       </nav>}
     </div>}
   </div>;
