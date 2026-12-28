@@ -278,7 +278,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   if(pageFilterKey!==filterKey){setPageFilterKey(filterKey);setPage(0);}
   const listRequestKey=JSON.stringify([filterKey,page]);
   const [loadedListKey,setLoadedListKey]=useState(null),[listFailure,setListFailure]=useState(null);
-  const navigate=useCallback((patch,{replace=false,focusResults=false}={})=>{
+  const navigate=useCallback((patch,{replace=false,focusResults=false,focusSessionId=null}={})=>{
     const current=navigationRef.current;
     const next={...current,...patch};
     if(sessionReaderKey(current)!==sessionReaderKey(next)){
@@ -289,7 +289,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     }
     if(current.view==='sessions'&&next.view!=='sessions'&&current.selected==null)rememberResults.current();
     if(next.view==='sessions'&&(current.view!=='sessions'||focusResults)){
-      setResultReturn({scope:resultScopeRef.current,focus:focusResults});
+      setResultReturn({scope:resultScopeRef.current,focus:focusResults,focusSessionId});
     }
     writeNavigation(next,{replace});
     navigationRef.current=next;
@@ -919,19 +919,20 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   };
   const restoreResults=useCallback(()=>{
     if(view!=='sessions'||!resultReturn||restoredResults.current===resultReturn)return;
-    if(resultReturn.scope!==resultScope||!resultScope){
+    if(resultReturn.scope!==resultScope||(!resultScope&&resultReturn.focusSessionId==null)){
       restoredResults.current=resultReturn;return;
     }
     const list=resultsSection.current?.querySelector('[data-session-list]');
     if(!list?.getClientRects().length||list.getAttribute('aria-busy')==='true')return;
-    const saved=searchNavigation.readViewport(resultScope);
+    const saved=resultScope?searchNavigation.readViewport(resultScope):null;
     restoredResults.current=resultReturn;
     if(saved)list.scrollTop=saved.scrollTop;
     if(resultReturn.focus){
+      const focusKey=resultScope?saved?.focusKey:`${resultReturn.focusSessionId}:session`;
       const target=[...list.querySelectorAll('[data-search-result]')].find(row=>
-        row.dataset.searchResult===saved?.focusKey&&row.getAttribute('aria-disabled')!=='true');
+        row.dataset.searchResult===focusKey&&row.getAttribute('aria-disabled')!=='true');
       const retry=resultsSection.current.querySelector('.developer-search-feedback[role="alert"] button, .library-read-error button');
-      (target||retry||list).focus({preventScroll:true});
+      (target||retry||list).focus({preventScroll:Boolean(resultScope)});
     }
   },[view,resultReturn,resultScope,searchNavigation]);
   useLayoutEffect(()=>{restoreResults();},[restoreResults,selected,layoutFlags,listPending]);
@@ -941,7 +942,10 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const sessionUnavailable=()=>view!=='sessions'||!hasSelectedDetail||isDetailLoading?'Open a loaded session first.':null;
   const openTranscriptSearch=()=>{readingLayout.update({searchVisible:true},{persist:false});focusAfterRender('[aria-label="Search this session"]');};
   const closeTranscriptSearch=()=>{readingLayout.update({searchVisible:false},{persist:false});focusAfterRender('.reader-search-button');};
-  const browseSessionsFromReader=()=>{readingLayout.update({focusMode:false,listHidden:false,searchVisible:false});navigate({selected:null,selectionExplicit:true},{focusResults:true});};
+  const browseSessionsFromReader=()=>{
+    readingLayout.update({focusMode:false,listHidden:false,searchVisible:false});
+    navigate({selected:null,selectionExplicit:true},{focusResults:true,focusSessionId:selected});
+  };
   const backToSessionFromFiles=()=>{
     navigate({view:'sessions'},{focusResults:true});
     if(!resultScope)focusAfterRender('.detail-column','.main-panel');

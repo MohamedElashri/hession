@@ -422,6 +422,26 @@ test('session search opens on demand and Escape returns focus to the search butt
   expect(screen.getByRole('button', { name: 'Exit focus' })).toBeTruthy();
 });
 
+test('Browse sessions returns keyboard focus to an unfiltered session card', async () => {
+  const user = userEvent.setup();
+  window.matchMedia.mockImplementation(query => ({
+    matches: query === '(max-width: 760px)',
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  render(boot.tree);
+  const card = await screen.findByRole('button', { name: /^Claude Code.*Selected session/ });
+  const list = screen.getByRole('region', { name: 'Session list' });
+  vi.spyOn(list, 'getClientRects').mockReturnValue([{ height: 600 }]);
+
+  await user.click(card);
+  await screen.findByRole('heading', { name: 'Selected session' });
+  await user.click(screen.getByRole('button', { name: 'Browse sessions' }));
+
+  expect(document.activeElement).toBe(card);
+  expect(card.getAttribute('aria-current')).toBeNull();
+});
+
 test('focus mode restores the surrounding layout and keeps the same transcript and page', async () => {
   const user = userEvent.setup();
   render(boot.tree);
