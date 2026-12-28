@@ -998,6 +998,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     if(direction!==undefined){event.preventDefault();moveRegionFocus(event.currentTarget,'.nav-item',direction);}
   };
 
+  const historyRefreshFeedback = {
+    statusUnavailable: historyStatus==='error', error: syncError, errors: sync.running?[]:sync.errors||[],
+    cancelled: !sync.running&&(sync.cancelled||sync.phase==='cancelled'), indexing,
+    onRetryStatus: retryHistoryStatus, onDismiss: ()=>setSyncError(''),
+  };
   const readerActive=view==='sessions'&&Boolean(selected);
   return <div ref={layoutRoot} className={`app-shell ${sidebarHidden?'sidebar-hidden':''} ${readerActive?'has-selected-session':''} ${readerActive&&layoutFlags.focusMode?'reader-focus':''} ${readerActive&&layoutFlags.listHidden?'reader-list-hidden':''} ${readerActive&&layoutFlags.filtersHidden?'reader-filters-hidden':''} ${readerActive&&layoutFlags.headerHidden?'reader-header-hidden':''} ${readerActive&&layoutFlags.toolsHidden?'reader-tools-hidden':''} ${detailTotalPages<=1?'reader-single-page':''}`}>
 
@@ -1022,7 +1027,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     <Suspense fallback={<div className="export-backdrop" role="status"><span className="data-status"><LoaderCircle className="spin" size={16}/>Opening settings…</span></div>}>
       {settingsOpen&&<SettingsDialog initialTab={settingsTab} onClose={()=>setSettingsOpen(false)} onSectionChange={setSettingsTab}
         preferences={preferences} onAppearanceChange={updateAppearance} appearanceSaveError={appearanceSaveError}
-        autoSync={autoSync} onAutoSyncChange={toggleAutoSync} onRefreshHistories={()=>startSync()} syncRunning={sync.running||syncStarting} indexing={indexing}
+        autoSync={autoSync} onAutoSyncChange={toggleAutoSync} onRefreshHistories={()=>startSync()} syncRunning={sync.running||syncStarting} indexing={indexing} historyRefreshFeedback={historyRefreshFeedback}
         onFeaturesChanged={setOptionalFeatures} onLibraryChanged={refreshSyncedData} onManagedDataChanged={refreshManagedData}
         onRemotesChanged={()=>loadMeta({silent:true})}/>}
       {continuationOpen&&detail&&<ContinuationDialog sessionId={String(detail.session.id)} initialNote={continuationNote} onClose={()=>setContinuationOpen(false)}/>}
@@ -1070,9 +1075,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
             />}
           </div>
           {sync.running&&<div className="sync-progress"><span style={{width:`${sync.filesTotal?Math.min(100,sync.filesDone/sync.filesTotal*100):4}%`}}/></div>}
-          <HistoryRefreshFeedback statusUnavailable={historyStatus==='error'} error={syncError} errors={sync.running?[]:sync.errors||[]}
-            cancelled={!sync.running&&(sync.cancelled||sync.phase==='cancelled')} indexing={indexing} onRetryStatus={retryHistoryStatus}
-            onReviewSources={()=>openHistorySettings('history')} onManageHosts={()=>openHistorySettings('remotes')} onDismiss={()=>setSyncError('')}/>
+          <HistoryRefreshFeedback {...historyRefreshFeedback}
+            onReviewSources={()=>openHistorySettings('history')} onManageHosts={()=>openHistorySettings('remotes')}/>
         </div>
         <SettingsButton onClick={section=>{if(section)setSettingsTab(section);setSyncMenuOpen(false);setSettingsOpen(true);}}/>
       </div>

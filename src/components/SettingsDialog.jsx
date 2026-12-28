@@ -6,6 +6,7 @@ import useModalDialog from './useModalDialog.js';
 import DeviceSyncSettings from './DeviceSyncSettings.jsx';
 import FeatureDocumentation from './FeatureDocumentation.jsx';
 import IndexingControl from './IndexingControl.jsx';
+import { HistoryRefreshFeedback } from './LibraryStatus.jsx';
 const AppearanceSettings = lazy(() => import('./AppearanceSettings.jsx'));
 const TerminalSettings = lazy(() => import('./TerminalSettings.jsx'));
 const RemoteHosts = lazy(() => import('./RemoteHosts.jsx'));
@@ -25,7 +26,7 @@ const sections = [
 
 export default function SettingsDialog({ initialTab = 'appearance', onClose, onSectionChange, onFeaturesChanged, onLibraryChanged,
   onManagedDataChanged, onRemotesChanged, preferences, onAppearanceChange, appearanceSaveError, autoSync, onAutoSyncChange,
-  onRefreshHistories, syncRunning, indexing }) {
+  onRefreshHistories, syncRunning, indexing, historyRefreshFeedback }) {
   const dialog = useModalDialog();
   const initialSection = sections.some(section => section.id === initialTab) ? initialTab : 'appearance';
   const [tab, setTab] = useState(initialSection);
@@ -131,6 +132,10 @@ export default function SettingsDialog({ initialTab = 'appearance', onClose, onS
             {error && <p className="data-warning" role="alert">{error}</p>}
             {message && <p className="data-success" role="status">{message}</p>}
           </section>}
+          {historyRefreshFeedback && tab === id && (id === 'history' || id === 'remotes') &&
+            <HistoryRefreshFeedback {...historyRefreshFeedback}
+              onReviewSources={id === 'remotes' ? () => selectSection('history') : undefined}
+              onManageHosts={id === 'history' ? () => selectSection('remotes') : undefined}/>}
         </>}
       </div>)}
       {help && <FeatureDocumentation key={help} topic={help} onClose={() => setHelp(null)}/>}
