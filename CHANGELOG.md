@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Start file history on its first page when opening a file named `all`.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
