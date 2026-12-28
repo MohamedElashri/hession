@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Submit the Analytics price override form with Enter.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
