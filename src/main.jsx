@@ -562,7 +562,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       setSearchRevision(value=>value+1);
       await Promise.all([loadSessions({silent:true}),loadMeta({silent:true})]);
       return true;
-    }catch(e){setNotice(e.message);return false;}finally{setAnnotationBusy(false);}
+    }finally{setAnnotationBusy(false);}
   };
   const toggleSessionStar=async(session)=>{
     const id=session.id;

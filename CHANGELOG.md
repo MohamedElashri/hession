@@ -12,6 +12,7 @@
 - Refresh open conversation search results when the transcript changes so matches open the current messages.
 - Count folded tool results once in Full log filter badges.
 - Return keyboard focus to the edited bookmark when closing its editor.
+- Show tag validation errors in Session details while keeping the entered tag.
 
 ## [0.5.10] - 2026-12-27
 
