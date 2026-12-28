@@ -6,6 +6,7 @@
 
 - Require a fresh deletion confirmation after refreshing the saved-data preview.
 - Keep saved-data filters when you select the active tab again.
+- Restore the chosen transcript export scope after switching back from HTML.
 
 ## [0.5.10] - 2026-12-27
 
