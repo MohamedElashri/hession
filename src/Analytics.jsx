@@ -1419,8 +1419,8 @@ function PriceOverridesSection({
     const outp = Number(outPrice);
     const cachep = cachePrice === '' ? 0 : Number(cachePrice);
     if (!model) { setFormError('Model id is required.'); return; }
-    if (!Number.isFinite(inp) || inp < 0) { setFormError('Input price must be a number ≥ 0.'); return; }
-    if (!Number.isFinite(outp) || outp < 0) { setFormError('Output price must be a number ≥ 0.'); return; }
+    if (!inPrice.trim() || !Number.isFinite(inp) || inp < 0) { setFormError('Enter an input price of 0 or more.'); return; }
+    if (!outPrice.trim() || !Number.isFinite(outp) || outp < 0) { setFormError('Enter an output price of 0 or more.'); return; }
     if (!Number.isFinite(cachep) || cachep < 0) { setFormError('Cache price must be a number ≥ 0.'); return; }
     setFormError('');
     const ok = await onSave({
