@@ -63,6 +63,11 @@ import { parseDate, filterSince, calendarDayDifference } from './dates.js';
 import { agentColors, familyLabel, shortPath } from './labels.js';
 
 const PAGE_SIZE=20;
+const TRANSCRIPT_VIEWS=[
+  {id:'conversation',label:'Conversation',Icon:MessageSquareText},
+  {id:'prompts',label:'Prompts',Icon:User},
+  {id:'log',label:'Full log',Icon:Layers3},
+];
 const sessionReaderKey=navigation=>navigation.view==='sessions'&&navigation.selected!=null?String(navigation.selected):null;
 function matchesTranscriptToken(readToken, targetToken) {
   if (!targetToken) return true;
@@ -197,6 +202,15 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const chooseTranscriptView=next=>{
     setPreferredTranscriptView(next);setTranscriptViewOverride(null);
     try{localStorage.setItem(storageKey('transcript-view'),next);}catch{/* preference only */}
+  };
+  const handleTranscriptTabKey=(event,index)=>{
+    if(event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing)return;
+    const count=TRANSCRIPT_VIEWS.length;
+    const next={ArrowLeft:(index+count-1)%count,ArrowRight:(index+1)%count,Home:0,End:count-1}[event.key];
+    if(next===undefined)return;
+    event.preventDefault();
+    chooseTranscriptView(TRANSCRIPT_VIEWS[next].id);
+    event.currentTarget.parentElement.children[next].focus();
   };
   const [detailPage,setDetailPage]=useState(()=>restorePosition?.page??1); // 1-based, or 'last'.
   const transcriptRef=useRef(null),pageScroll=useRef(null);
@@ -1201,7 +1215,11 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                 {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
                 <div className="transcript-toolbar" role="group" aria-label="Transcript controls">
                   <div className="segmented" role="tablist" aria-label="Transcript view">
-                    {[['conversation','Conversation',<MessageSquareText size={12} key="c"/>],['prompts','Prompts',<User size={12} key="p"/>],['log','Full log',<Layers3 size={12} key="l"/>]].map(([key,label,icon])=><button key={key} role="tab" aria-selected={transcriptView===key} className={`transcript-toggle ${transcriptView===key?'active':''}`} onClick={()=>chooseTranscriptView(key)}>{icon}{label}{key==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}</button>)}
+                    {TRANSCRIPT_VIEWS.map(({id,label,Icon},index)=><button type="button" key={id} role="tab" aria-selected={transcriptView===id}
+                      tabIndex={transcriptView===id?0:-1} className={`transcript-toggle ${transcriptView===id?'active':''}`}
+                      onClick={()=>chooseTranscriptView(id)} onKeyDown={event=>handleTranscriptTabKey(event,index)}>
+                      <Icon size={12}/>{label}{id==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}
+                    </button>)}
                   </div>
                   {transcriptView==='conversation'&&<button type="button" className="text-button catch-up-button" aria-haspopup="dialog" onClick={()=>setReaderDialog('catch-up')}><BookOpen size={14}/>Catch up</button>}
                   {transcriptView==='log'&&<div className="transcript-filters segmented" role="group" aria-label="Filter transcript entries">

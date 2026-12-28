@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Let readers switch transcript views with the arrow, Home, and End keys.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

@@ -86,6 +86,29 @@ test('a 126-page transcript opens either end and jumps to a numbered page with o
     .toEqual(['1', 'last', '125', '73', '1']);
 });
 
+test('transcript view tabs support arrow keys, Home and End with a single tab stop', async () => {
+  const user = userEvent.setup();
+  render(boot.tree);
+  const tabs = within(await screen.findByRole('tablist', { name: 'Transcript view' }));
+  const conversation = tabs.getByRole('tab', { name: 'Conversation' });
+  const prompts = tabs.getByRole('tab', { name: /^Prompts/ });
+  const log = tabs.getByRole('tab', { name: 'Full log' });
+  expect([conversation, prompts, log].map(tab => tab.tabIndex)).toEqual([0, -1, -1]);
+
+  conversation.focus();
+  await user.keyboard('{ArrowRight}');
+  expect(document.activeElement).toBe(prompts);
+  expect(prompts.getAttribute('aria-selected')).toBe('true');
+
+  await user.keyboard('{End}');
+  expect(document.activeElement).toBe(log);
+  expect([conversation, prompts, log].map(tab => tab.tabIndex)).toEqual([-1, -1, 0]);
+
+  await user.keyboard('{Home}{ArrowLeft}');
+  expect(document.activeElement).toBe(log);
+  expect(log.getAttribute('aria-selected')).toBe('true');
+});
+
 test('Jump to latest reaches the end of Full log from a numbered final page and can be used again', async () => {
   const user = userEvent.setup();
   const handler = api.getMockImplementation();
