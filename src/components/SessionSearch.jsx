@@ -13,21 +13,23 @@ function Excerpt({ text }) {
   });
 }
 
-export default function SessionSearch({ sessionId, onOpen, onClose }) {
+export default function SessionSearch({ sessionId, revision, onOpen, onClose }) {
   const [query, setQuery] = useState('');
-  const [page, setPage] = useState(0);
+  const [pagination, setPagination] = useState({ page: 0, revision });
+  const page = pagination.revision === revision ? pagination.page : 0;
+  const setPage = next => setPagination({ page: next, revision });
   const [result, setResult] = useState(null);
   useEffect(() => {
     if (!query.trim()) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       api('search_session_entries', { id: String(sessionId), q: query, limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) })
-        .then(data => { if (!cancelled) setResult({ ...data, query, page }); })
-        .catch(error => { if (!cancelled) setResult({ error: error.message, query, page }); });
+        .then(data => { if (!cancelled) setResult({ ...data, query, page, revision }); })
+        .catch(error => { if (!cancelled) setResult({ error: error.message, query, page, revision }); });
     }, 180);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, page, sessionId]);
-  const current = result?.query === query && result?.page === page ? result : null;
+  }, [query, page, sessionId, revision]);
+  const current = result?.query === query && result?.page === page && result?.revision === revision ? result : null;
   const changeQuery = value => { setQuery(value); setPage(0); setResult(null); };
   return <div className="session-search" id="session-search-panel" onKeyDown={event => {
     if (event.key === 'Escape' && !event.nativeEvent.isComposing) {

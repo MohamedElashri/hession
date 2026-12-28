@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Refresh open conversation search results when the transcript changes so matches open the current messages.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

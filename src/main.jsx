@@ -206,6 +206,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     setTranscriptViewOverride(next);
   };
   const [searchTarget,setSearchTarget]=useState(null);
+  // Search anchors depend on the session revision, without page or shared metadata counters.
+  const transcriptSearchRevision=detail?.readToken?.split(':',7).join(':');
   const searchSnapshotMatches=matchesTranscriptToken(detail?.readToken,searchTarget?.sessionToken);
   const searchEntry=searchSnapshotMatches?(searchTarget?.entryId??null):null;
   const scrolledTarget=useRef(null);
@@ -1198,7 +1200,8 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
                       ]}/>
                   </div>
                 </header>
-                {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
+                {layoutFlags.searchVisible&&<SessionSearch key={`search-${detail.session.id}`} sessionId={detail.session.id}
+                  revision={transcriptSearchRevision} onOpen={openSearchEntry} onClose={closeTranscriptSearch}/>}
                 <div className="transcript-toolbar" role="group" aria-label="Transcript controls">
                   <div className="segmented" role="tablist" aria-label="Transcript view">
                     {[['conversation','Conversation',<MessageSquareText size={12} key="c"/>],['prompts','Prompts',<User size={12} key="p"/>],['log','Full log',<Layers3 size={12} key="l"/>]].map(([key,label,icon])=><button key={key} role="tab" aria-selected={transcriptView===key} className={`transcript-toggle ${transcriptView===key?'active':''}`} onClick={()=>chooseTranscriptView(key)}>{icon}{label}{key==='prompts'&&<b>{turns.filter(t=>t.prompt).length}</b>}</button>)}
