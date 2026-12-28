@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve unsaved terminal settings when discovering installed terminals again.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
