@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 const modes = [
   { value: 'incremental', label: 'Incremental' },
@@ -7,7 +7,36 @@ const modes = [
 
 export default function SyncMenu({ agents, disabled, startSync, agentStatus, checkpointStatus, agentDescription, onClose }) {
   const [mode, setMode] = useState('incremental');
+  const menuRef = useRef(null);
   const tabs = useRef([]);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const anchor = menu.parentElement;
+    const fitMenu = () => {
+      const { top, bottom } = anchor.getBoundingClientRect();
+      const { innerHeight } = window;
+      const above = Math.min(top, innerHeight);
+      const below = Math.min(innerHeight - bottom, innerHeight);
+      const openAbove = above >= below;
+      // On short windows, the sidebar footer can push the anchor offscreen.
+      const overshoot = openAbove ? Math.max(0, top - innerHeight) : Math.max(0, -bottom);
+      menu.dataset.placement = openAbove ? 'above' : 'below';
+      menu.style.setProperty('--sync-menu-offset', `${8 + overshoot}px`);
+      // Leave 8px between the menu and the button, and 8px at the window edge.
+      menu.style.setProperty('--sync-menu-space', `${Math.max(0, Math.max(above, below) - 16)}px`);
+    };
+    fitMenu();
+    window.addEventListener('resize', fitMenu);
+    // Refresh feedback can move the button as the sidebar footer grows.
+    const footer = anchor.closest('.sidebar-foot');
+    const observer = footer && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fitMenu) : null;
+    observer?.observe(footer);
+    return () => {
+      window.removeEventListener('resize', fitMenu);
+      observer?.disconnect();
+    };
+  }, []);
 
   const handleTabKey = (event, index) => {
     let next;
@@ -22,7 +51,7 @@ export default function SyncMenu({ agents, disabled, startSync, agentStatus, che
   };
 
   return (
-    <div className="sync-menu" role="dialog" aria-label="History refresh options" onKeyDown={event => {
+    <div ref={menuRef} className="sync-menu" role="dialog" aria-label="History refresh options" onKeyDown={event => {
       if (event.key === 'Escape') {
         event.stopPropagation();
         const trigger = event.currentTarget.parentElement.querySelector('[aria-haspopup="dialog"]');
