@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Dismiss History refresh options when clicking elsewhere in the app.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

@@ -127,3 +127,19 @@ test('a partial refresh failure stays actionable outside Sessions', async () => 
   await user.click(sidebar.getByRole('button', { name: /Sessions/ }));
   expect(await within(screen.getByRole('region', { name: 'Session list' })).findByRole('button', { name: /^Codex.*Saved session/ })).toBeTruthy();
 });
+
+test('clicking outside history refresh options dismisses them without stealing focus', async () => {
+  const user = userEvent.setup();
+  render(boot.tree);
+  const options = screen.getByRole('button', { name: 'History refresh options' });
+  await user.click(options);
+  const menu = screen.getByRole('dialog', { name: 'History refresh options' });
+  await user.click(within(menu).getByRole('tab', { name: 'Full rescan' }));
+  expect(options.getAttribute('aria-expanded')).toBe('true');
+
+  const search = screen.getByRole('textbox', { name: 'Search sessions' });
+  await user.click(search);
+  expect(options.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('dialog', { name: 'History refresh options' })).toBeNull();
+  expect(document.activeElement).toBe(search);
+});
