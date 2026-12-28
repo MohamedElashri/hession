@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Return keyboard focus to the opened session when browsing the unfiltered list from a narrow reader.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
