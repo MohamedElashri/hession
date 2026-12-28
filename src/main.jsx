@@ -282,7 +282,10 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     navigationRef.current=next;
     setNavigation(next);
   },[]);
-  const setView=nextView=>navigate({view:nextView});
+  const setView=(nextView,patch)=>{
+    navigate({view:nextView,...patch});
+    setMobileNav(false);
+  };
   const openWorkspaceFiles=workspaceId=>{
     navigate(workspaceId==null?{view:'projects',workspaceId:null}:{view:'projects',workspaceId,selectionExplicit:true});
     setMobileNav(false);focusAfterRender('.main-panel');
@@ -828,7 +831,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     showSearchResults();
     focusAfterRender('[aria-label="Search sessions"]');
   };
-  const showSessions=()=>navigate({view:'sessions',selectionExplicit:false});
+  const showSessions=()=>setView('sessions',{selectionExplicit:false});
   const changeSearchEngine=engine=>{
     setSearchEngine(engine);
     try { localStorage.setItem(storageKey('search-engine'),engine); } catch { /* preference only */ }

@@ -8,6 +8,14 @@
 - Keep saved-data filters when you select the active tab again.
 - Restore the chosen transcript export scope after switching back from HTML.
 - Keep keyboard focus in the transcript export dialog while an export is running or stopping.
+- Keep the selected file history and filename filter when refreshing recorded workspace evidence.
+- Show the Files and Git navigation button only when the sidebar is collapsed into a drawer.
+- Close the navigation drawer when switching to Sessions, Live, or Analytics.
+- Require explicit input and output prices when saving an Analytics price override.
+- Start file history on its first page when opening a file named `all`.
+- Keep the active Analytics filters when a refresh or pricing update finishes.
+- Keep the provider and model fixed while editing a saved Analytics price override.
+- Submit the Analytics price override form with Enter.
 
 ## [0.5.10] - 2026-12-27
 
