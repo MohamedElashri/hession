@@ -124,6 +124,38 @@ test('errors offer retry, and refresh reloads history without inspecting Git', a
   await user.click(screen.getByRole('button', { name: 'Refresh recorded history' }));
   await waitFor(() => expect(calls('project_activity').length).toBeGreaterThan(before)); expect(calls('inspect_git')).toHaveLength(0);
 });
+test('refreshing a workspace keeps its file filter and selected file history', async () => {
+  const user = userEvent.setup();
+  let fail = false;
+  api.mockImplementation(async (command, args) => {
+    if (command === 'project_catalog' && fail) throw new Error('Workspace list unavailable');
+    return handler(command, args);
+  });
+  render(<ProjectsView onSelectSession={vi.fn()}/>);
+  await user.click(await screen.findByRole('button', { name: /box:\/work\/project/ }));
+  const filter = screen.getByRole('searchbox', { name: 'Filter reported filenames' });
+  await user.type(filter, 'src');
+  await user.click(await screen.findByRole('button', { name: 'src/a.rs' }));
+  await screen.findByRole('heading', { name: 'File history' });
+
+  const refresh = screen.getByRole('button', { name: 'Refresh recorded history' });
+  await user.click(refresh);
+  await waitFor(() => expect(calls('file_history')).toHaveLength(2));
+  expect(screen.getByRole('searchbox', { name: 'Filter reported filenames' })).toBe(filter);
+  expect(filter.value).toBe('src');
+  expect(screen.getByRole('heading', { name: 'File history' })).toBeTruthy();
+
+  fail = true;
+  await user.click(refresh);
+  await screen.findByText('Workspace list unavailable');
+  expect(filter.value).toBe('src');
+  expect(screen.getByRole('heading', { name: 'File history' })).toBeTruthy();
+  fail = false;
+  await user.click(screen.getByRole('button', { name: 'Retry' }));
+  const workspace = await screen.findByRole('button', { name: /box:\/work\/project/ });
+  expect(workspace.getAttribute('aria-pressed')).toBe('true');
+});
+
 test('untrusted path text is escaped and unresolved evidence never opens a file', async () => {
   const path = '<img src=x onerror=alert(1)>/../secret';
   api.mockImplementation(async (command, args) => command === 'project_activity' ? { evidence: [{ ...event, reported_path: path, candidate_workspace_relative_path: null }], entry_positions: { 9: 1 } } : handler(command, args));

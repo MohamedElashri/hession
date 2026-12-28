@@ -16,17 +16,24 @@ const evidenceLabels = {
 function useRead(command, args, refreshKey = 0) {
   const [result, setResult] = useState(null);
   const [retry, setRetry] = useState(0);
-  const key = JSON.stringify([command, args, refreshKey, retry]);
+  const requestKey = JSON.stringify([command, args]);
+  const key = JSON.stringify([requestKey, refreshKey, retry]);
   useEffect(() => {
     let active = true;
-    const [name, request] = JSON.parse(key);
-    api(name, request).then(data => { if (active) setResult({ key, data }); })
-      .catch(error => { if (active) setResult({ key, error: error.message }); });
+    const [name, request] = JSON.parse(requestKey);
+    api(name, request).then(data => { if (active) setResult({ key, requestKey, data }); })
+      .catch(error => {
+        if (active) setResult(previous => ({
+          key, requestKey, error: error.message,
+          data: previous?.requestKey === requestKey ? previous.data : null,
+        }));
+      });
     return () => { active = false; };
-  }, [key]);
-  return { data: result?.key === key ? result.data : null, lastData: result?.data,
-    error: result?.key === key ? result.error : null,
-    loading: result?.key !== key, retry: () => setRetry(value => value + 1) };
+  }, [key, requestKey]);
+  const current = result?.key === key ? result : null;
+  return { data: current?.error ? null : current?.data, lastData: result?.data,
+    sameRequestData: result?.requestKey === requestKey ? result.data : null,
+    error: current?.error, loading: current === null, retry: () => setRetry(value => value + 1) };
 }
 
 function changeLabel(status) {
@@ -165,7 +172,7 @@ function ProjectBrowser({ onSelectSession, refreshKey }) {
   const [selectedId, setSelectedId] = useState(null);
   const [projectFilter, setProjectFilter] = useState('');
   const catalog = useRead('project_catalog', { page: { limit: PAGE_SIZE, offset }, projectFilter: projectFilter || null }, refreshKey);
-  const projects = catalog.data?.projects || [];
+  const projects = catalog.sameRequestData?.projects || [];
   const selected = projects.find(project => project.workspace_id === selectedId) || projects[0];
   return <div className="project-browser"><aside className="project-picker" aria-label="Recorded workspaces"><h2><Folder size={16}/>Workspaces</h2>
       <label className="project-search"><Search size={14}/><input type="search" aria-label="Filter recorded workspaces" value={projectFilter} onChange={event => { setProjectFilter(event.target.value); setOffset(0); setSelectedId(null); }} placeholder="Find a workspace"/></label>
