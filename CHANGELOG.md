@@ -13,6 +13,7 @@
 - Keep rejected SSH host names in the input so they can be corrected.
 - Preserve unsaved terminal settings when discovering installed terminals again.
 - Open Settings help pages at the top and focus the new guide heading.
+- Prevent additions from overwriting configured SSH hosts when the host list has not loaded.
 
 ## [0.5.10] - 2026-12-27
 

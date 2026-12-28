@@ -19,8 +19,12 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
 
   const load = useCallback(async () => {
     if (!desktop) { setError('Remote hosts are available in the desktop app.'); return; }
-    try { setData(await invoke('get_remote_hosts')); setError(''); }
-    catch (e) { setError(String(e?.message || e)); }
+    setError('');
+    try { setData(await invoke('get_remote_hosts')); }
+    catch (e) {
+      setData(null);
+      setError(String(e?.message || e));
+    }
   }, [desktop]);
 
   useEffect(() => {
@@ -42,6 +46,7 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
     finally { setSaving(false); onBusyChange(false); }
   };
   const hosts = data?.hosts || [];
+  const canAdd = Boolean(data && custom.trim() && !saving);
   const add = name => {
     const trimmed = name.trim();
     if (!trimmed || hosts.some(host => host.name === trimmed)) return false;
@@ -49,6 +54,7 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
   };
   const submitCustom = async event => {
     event.preventDefault();
+    if (!canAdd) return;
     if (await add(custom)) setCustom(current => current === custom ? '' : current);
   };
   const toggle = name => save(hosts.map(h => h.name === name ? { ...h, enabled: !h.enabled } : h));
@@ -89,7 +95,7 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
 
     <form className="remote-add" onSubmit={submitCustom}>
       <input value={custom} onChange={event => setCustom(event.target.value)} placeholder="SSH alias or user@host" aria-label="SSH host" spellCheck={false} autoComplete="off"/>
-      <button type="submit" className="data-button" disabled={!custom.trim() || saving}><Plus size={14}/>Add</button>
+      <button type="submit" className="data-button" disabled={!canAdd}><Plus size={14}/>Add</button>
     </form>
 
     {data?.suggestions?.length > 0 && <>
@@ -102,6 +108,8 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
     </>}
 
     {error && <div className="data-error" role="alert">{error}</div>}
+    {error && !data && desktop &&
+      <button type="button" className="data-button" onClick={load}>Retry loading hosts</button>}
     {changed && <div className="data-actions remote-footer">
       <button type="button" className="data-button" disabled={syncRunning || saving} onClick={onSyncNow}>Refresh histories</button>
       {syncRunning && <span className="remote-meta">A sync is running; changes apply to the next one.</span>}
