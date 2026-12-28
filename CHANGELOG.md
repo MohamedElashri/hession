@@ -25,6 +25,20 @@
 - Count folded tool results once in Full log filter badges.
 - Return keyboard focus to the edited bookmark when closing its editor.
 - Show tag validation errors in Session details while keeping the entered tag.
+- Keep the Refresh histories options menu within the window, with scrolling when the agent list is too tall.
+- Show refresh failures in the Settings section that started the refresh.
+- Keep rejected SSH host names in the input so they can be corrected.
+- Preserve unsaved terminal settings when discovering installed terminals again.
+- Open Settings help pages at the top and focus the new guide heading.
+- Prevent additions from overwriting configured SSH hosts when the host list has not loaded.
+- Keep Custom arguments selected when choosing a terminal launch convention.
+- Update private sync workspace choices after importing histories without discarding setup drafts.
+- Dismiss History refresh options when clicking elsewhere in the app.
+- Clear old connection test results when an SSH host is removed.
+
+### Improved
+
+- Organize private sync upload settings into a workspace checklist with session counts and separate download-only guidance.
 
 ## [0.5.10] - 2026-12-27
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import userGuide from '../../docs/user-guide.md?raw';
@@ -34,6 +34,11 @@ function helpPage(href = '') {
 
 export default function FeatureDocumentation({ topic, onClose }) {
   const [page, setPage] = useState(topic);
+  const heading = useRef(null);
+  useLayoutEffect(() => {
+    heading.current?.closest('.settings-content')?.scrollTo?.({ top: 0 });
+    heading.current?.focus({ preventScroll: true });
+  }, [page]);
   return <section className="settings-section" aria-label="Setup documentation">
     <div className="settings-inline">
       <button type="button" className="btn" onClick={onClose}>Back to settings</button>
@@ -43,6 +48,7 @@ export default function FeatureDocumentation({ topic, onClose }) {
       </>}
     </div>
     <div className="markdown-body feature-documentation"><ReactMarkdown remarkPlugins={plugins} components={{
+      h1: ({ children }) => <h1 ref={heading} tabIndex={-1}>{children}</h1>,
       a: ({ href, children }) => helpPage(href)
         ? <a href={`#guide-${helpPage(href)}`} onClick={event => { event.preventDefault(); setPage(helpPage(href)); }}>{children}</a>
         : <span title={href}>{children}</span>,

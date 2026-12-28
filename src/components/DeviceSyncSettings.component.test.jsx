@@ -270,3 +270,21 @@ test('double activation cannot start two transfers or release busy state early',
   }
   await waitFor(() => expect(button.disabled).toBe(false));
 });
+
+test('a library refresh updates upload choices without replacing the private sync draft', async () => {
+  const user = userEvent.setup();
+  const callbacks = { onLibraryChanged: vi.fn(), onBusyChange: vi.fn(), onHelp: vi.fn() };
+  const { rerender } = render(<DeviceSyncSettings {...callbacks} libraryRevision={0}/>);
+  await user.type(await screen.findByLabelText('Relay address'), 'https://draft.example.test');
+  await user.click(screen.getByRole('checkbox', { name: /\/work\/A/ }));
+
+  current = { ...current, workspaces: [...current.workspaces, { path: '/work/new', count: 1 }] };
+  rerender(<DeviceSyncSettings {...callbacks} visible={false} libraryRevision={1}/>);
+  expect(commands()).toEqual(['get_device_sync_settings']);
+
+  rerender(<DeviceSyncSettings {...callbacks} libraryRevision={1}/>);
+  await screen.findByRole('checkbox', { name: /\/work\/new/ });
+  expect(screen.getByRole('checkbox', { name: /\/work\/A/ }).checked).toBe(true);
+  expect(screen.getByLabelText('Relay address').value).toBe('https://draft.example.test');
+  expect(commands()).toEqual(['get_device_sync_settings', 'get_device_sync_settings']);
+});
