@@ -1473,7 +1473,7 @@ function PriceOverridesSection({
           <span className="badge-pill">{overrides.length} Custom</span>
         </div>
 
-        <form className="override-form-grid" onSubmit={handleSubmit}>
+        <form id="analytics-price-override" className="override-form-grid" onSubmit={handleSubmit}>
           <label className="override-field">
             <span>Provider <em>(optional)</em></span>
             <input
@@ -1523,7 +1523,7 @@ function PriceOverridesSection({
           </div>
         )}
         <div className="override-form-actions">
-          <button className="analytics-refresh-btn" onClick={handleSubmit} disabled={overridesLoading}>
+          <button type="submit" form="analytics-price-override" className="analytics-refresh-btn" disabled={overridesLoading}>
             <Check size={13} />
             <span>{editingKey ? 'Save changes' : 'Add override'}</span>
           </button>

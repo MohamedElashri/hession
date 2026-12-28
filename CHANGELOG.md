@@ -11,6 +11,7 @@
 - Start file history on its first page when opening a file named `all`.
 - Keep the active Analytics filters when a refresh or pricing update finishes.
 - Keep the provider and model fixed while editing a saved Analytics price override.
+- Submit the Analytics price override form with Enter.
 
 ## [0.5.10] - 2026-12-27
 
