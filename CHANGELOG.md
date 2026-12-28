@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Show tag validation errors in Session details while keeping the entered tag.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
