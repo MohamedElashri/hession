@@ -9,6 +9,7 @@
 - Close the navigation drawer when switching to Sessions, Live, or Analytics.
 - Require explicit input and output prices when saving an Analytics price override.
 - Start file history on its first page when opening a file named `all`.
+- Keep the active Analytics filters when a refresh or pricing update finishes.
 
 ## [0.5.10] - 2026-12-27
 

@@ -116,6 +116,10 @@ export default function AnalyticsView({
     }
   }, [dateFilter, customSince, agentFilter, workspaceFilter, modelFilter, navigationState.timezone]);
 
+  // A refresh or pricing action may finish after the user changes report filters.
+  const fetchCurrentAnalytics = useRef(fetchAnalytics);
+  useEffect(() => { fetchCurrentAnalytics.current = fetchAnalytics; }, [fetchAnalytics]);
+
   // Every tab uses the same report; switching sections does not need another IPC call.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetching shows a loading state
@@ -133,7 +137,7 @@ export default function AnalyticsView({
     setRefreshing(true);
     try {
       await api('refresh_analytics');
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
     } catch (e) {
       setError(reportError(e));
       setRefreshing(false);
@@ -172,7 +176,7 @@ export default function AnalyticsView({
       if (Array.isArray(json.overrides)) setOverrides(json.overrides);
       else await fetchOverrides();
       await fetchPricingStatus();
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
       return true;
     } catch (e) {
       setError(reportError(e));
@@ -193,7 +197,7 @@ export default function AnalyticsView({
       if (Array.isArray(json.overrides)) setOverrides(json.overrides);
       else await fetchOverrides();
       await fetchPricingStatus();
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
       return true;
     } catch (e) {
       setError(reportError(e));
@@ -211,7 +215,7 @@ export default function AnalyticsView({
       const json = await api('sync_pricing');
       if (json.pricing) setPricingStatus(json.pricing);
       else await fetchPricingStatus();
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
     } catch (e) {
       setError(reportError(e));
     } finally {
