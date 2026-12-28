@@ -5,6 +5,7 @@
 ### Fixed
 
 - Require a fresh deletion confirmation after refreshing the saved-data preview.
+- Keep saved-data filters when you select the active tab again.
 
 ## [0.5.10] - 2026-12-27
 
