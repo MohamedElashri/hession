@@ -87,10 +87,14 @@ export default function SessionReview({ session, onClose, onChange, onFind, onUs
 
   const changeTags = async (tags, added = false) => {
     setFeedback(null);
-    if (!await onChangeTags(tags)) {
-      setFeedback({ section: 'tags', error: 'Could not save tags. Try again.' });
-    } else if (added) {
-      dismissEditor(setTagDraft, addTag);
+    try {
+      if (!await onChangeTags(tags)) {
+        setFeedback({ section: 'tags', error: 'Could not save tags. Try again.' });
+      } else if (added) {
+        dismissEditor(setTagDraft, addTag);
+      }
+    } catch (error) {
+      setFeedback({ section: 'tags', error: error.message });
     }
   };
 

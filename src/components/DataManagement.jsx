@@ -64,10 +64,13 @@ export default function DataManagement({ onChanged, syncRunning, onBusyChange })
     setDeleteOpen(false); setConfirmation(''); setMessage('');
   };
   const changeTab = value => {
+    if (value === tab) return;
     requestId.current++; setPreview(null); setOptions({ agents: [], workspaces: [], tags: [] });
     setTab(value); setFilters(emptyFilters()); setDeleteOpen(false); setConfirmation(''); setResetDatabase(false); setMessage('');
   };
-  const refreshPreview = useCallback(() => { setPreview(null); setPreviewLoading(true); setRevision(value => value + 1); }, []);
+  const refreshPreview = useCallback(() => {
+    setConfirmation(''); setPreview(null); setPreviewLoading(true); setRevision(value => value + 1);
+  }, []);
   const perform = async (label, action) => {
     if (operation.current) return;
     operation.current = true; setBusy(label); onBusyChange(true); setError(''); setMessage('');

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Folder, RefreshCw } from 'lucide-react';
 import { api } from '../api.js';
@@ -9,16 +9,24 @@ export default function TerminalSettings({ onBusyChange }) {
   const [terminal, setTerminal] = useState('default');
   const [path, setPath] = useState('');
   const [args, setArgs] = useState(TERMINAL_ARGUMENTS.generic.join('\n'));
+  const [customConvention, setCustomConvention] = useState(false);
+  const preset = Object.keys(TERMINAL_ARGUMENTS).find(key => TERMINAL_ARGUMENTS[key].join('\n') === args);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [revision, setRevision] = useState(0);
+  const initialized = useRef(false);
   useEffect(() => {
     let cancelled = false;
     api('list_terminals').then(result => {
       if (cancelled) return;
-      setData(result); setTerminal(result.saved || 'default');
-      setPath(result.customPath || ''); setArgs((result.customArgs || TERMINAL_ARGUMENTS.generic).join('\n'));
+      setData(result);
+      if (!initialized.current) {
+        initialized.current = true;
+        setTerminal(result.saved || 'default');
+        setPath(result.customPath || '');
+        setArgs((result.customArgs || TERMINAL_ARGUMENTS.generic).join('\n'));
+      }
       setError('');
     }).catch(e => { if (!cancelled) setError(e.message); });
     return () => { cancelled = true; };
@@ -54,7 +62,11 @@ export default function TerminalSettings({ onBusyChange }) {
           <div className="terminal-path"><input id="terminal-executable-path" value={path} onChange={event => setPath(event.target.value)} placeholder="/absolute/path/to/terminal"/>
             <button type="button" className="btn" onClick={browse}><Folder size={14}/>Browse</button></div>
         </div>
-        <label>Launch convention<select value={Object.keys(TERMINAL_ARGUMENTS).find(key => TERMINAL_ARGUMENTS[key].join('\n') === args) || 'custom'} onChange={event => { if (event.target.value !== 'custom') setArgs(TERMINAL_ARGUMENTS[event.target.value].join('\n')); }}>
+        <label>Launch convention<select value={customConvention ? 'custom' : preset || 'custom'} onChange={event => {
+          const value = event.target.value;
+          setCustomConvention(value === 'custom');
+          if (value !== 'custom') setArgs(TERMINAL_ARGUMENTS[value].join('\n'));
+        }}>
           <option value="generic">Generic / Konsole / Alacritty / XTerm (-e)</option>
           <option value="gnome">GNOME Terminal / Kitty / Foot (--)</option>
           <option value="wezterm">WezTerm (start --)</option>

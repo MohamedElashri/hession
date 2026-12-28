@@ -2,6 +2,44 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Require a fresh deletion confirmation after refreshing the saved-data preview.
+- Keep saved-data filters when you select the active tab again.
+- Restore the chosen transcript export scope after switching back from HTML.
+- Keep keyboard focus in the transcript export dialog while an export is running or stopping.
+- Keep the selected file history and filename filter when refreshing recorded workspace evidence.
+- Show the Files and Git navigation button only when the sidebar is collapsed into a drawer.
+- Close the navigation drawer when switching to Sessions, Live, or Analytics.
+- Require explicit input and output prices when saving an Analytics price override.
+- Start file history on its first page when opening a file named `all`.
+- Keep the active Analytics filters when a refresh or pricing update finishes.
+- Keep the provider and model fixed while editing a saved Analytics price override.
+- Submit the Analytics price override form with Enter.
+- Make keyboard shrinking start from the visible pane width when the window limits its size.
+- Keep keyboard focus on the pagination controls while loading another page of conversation search results.
+- Let readers switch transcript views with the arrow, Home, and End keys.
+- Return keyboard focus to the opened session when browsing the unfiltered list from a narrow reader.
+- Keep an explicitly opened session visible while paging through the library, including the first session shown on startup.
+- Refresh open conversation search results when the transcript changes so matches open the current messages.
+- Count folded tool results once in Full log filter badges.
+- Return keyboard focus to the edited bookmark when closing its editor.
+- Show tag validation errors in Session details while keeping the entered tag.
+- Keep the Refresh histories options menu within the window, with scrolling when the agent list is too tall.
+- Show refresh failures in the Settings section that started the refresh.
+- Keep rejected SSH host names in the input so they can be corrected.
+- Preserve unsaved terminal settings when discovering installed terminals again.
+- Open Settings help pages at the top and focus the new guide heading.
+- Prevent additions from overwriting configured SSH hosts when the host list has not loaded.
+- Keep Custom arguments selected when choosing a terminal launch convention.
+- Update private sync workspace choices after importing histories without discarding setup drafts.
+- Dismiss History refresh options when clicking elsewhere in the app.
+- Clear old connection test results when an SSH host is removed.
+
+### Improved
+
+- Organize private sync upload settings into a workspace checklist with session counts and separate download-only guidance.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

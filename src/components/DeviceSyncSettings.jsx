@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, LoaderCircle, RefreshCw, Square } from 'lucide-react';
+import { Copy, LoaderCircle, LockKeyhole, RefreshCw, Square } from 'lucide-react';
 import { api } from '../api.js';
 import { canEnableDeviceSync, canDisconnectDeviceSync } from '../device-sync-settings.js';
 
-export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onHelp }) {
+export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onHelp, visible = true, libraryRevision = 0 }) {
   const [settings, setSettings] = useState(null);
   const [relayUrl, setRelayUrl] = useState('');
   const [deviceName, setDeviceName] = useState('');
@@ -22,16 +22,28 @@ export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onH
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const operation = useRef(false);
+  const loadedRevision = useRef(null);
   const applySettings = useCallback(value => {
     setSettings(value); setRelayUrl(value.relayUrl || '');
     setDeviceName(value.deviceName || ''); setScope(value.scope || []);
   }, []);
   useEffect(() => {
+    if (!visible || loadedRevision.current === libraryRevision) return;
     let active = true;
-    api('get_device_sync_settings').then(value => { if (active) applySettings(value); })
-      .catch(e => { if (active) setError(e.message); });
+    api('get_device_sync_settings').then(value => {
+      if (!active) return;
+      if (loadedRevision.current === null) {
+        applySettings(value);
+        setError('');
+      } else {
+        setSettings(current => ({ ...current, workspaces: value.workspaces }));
+      }
+      loadedRevision.current = libraryRevision;
+    }).catch(error => {
+      if (active && loadedRevision.current === null) setError(error.message);
+    });
     return () => { active = false; };
-  }, [applySettings]);
+  }, [applySettings, libraryRevision, visible]);
   useEffect(() => {
     onBusyChange(!!busy);
     return () => onBusyChange(false);
@@ -135,17 +147,22 @@ export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onH
         <p className="terminal-settings-hint">Library fingerprint: <code>{settings.keyFingerprint}</code></p>
         {!settings.enabled && !createdHere && <label className="settings-switch"><input type="checkbox" checked={fingerprintConfirmed} disabled={!!busy} onChange={event => setFingerprintConfirmed(event.target.checked)}/><span>I verified this fingerprint against my trusted device or saved recovery information</span></label>}
       </>}
-      <fieldset className="terminal-settings-fields" disabled={!!busy || settings.enabled}>
+      <fieldset className="settings-scope" aria-describedby="device-sync-scope-help" disabled={!!busy || settings.enabled}>
         <legend>Histories this device may upload</legend>
-        <p className="terminal-settings-hint">Only selected workspaces are uploaded, including their existing history. Select none for download-only sync. Disable sync before changing this selection.</p>
-        <div className="settings-scope">
-          {(settings.workspaces || []).map(workspace => <label className="settings-switch" key={workspace.path}>
+        <div id="device-sync-scope-help" className="settings-scope-help terminal-settings-hint">
+          <p>Only selected workspaces are uploaded, including their existing history.</p>
+          <p>Leave all workspaces unchecked for download-only sync.</p>
+          {settings.enabled && <p className="settings-scope-locked"><LockKeyhole size={13} aria-hidden="true"/>Disable sync to change this selection.</p>}
+        </div>
+        {settings.workspaces?.length ? <div className="settings-scope-list">
+          {settings.workspaces.map(workspace => <label className="settings-switch" key={workspace.path}>
             <input type="checkbox" checked={scope.includes(workspace.path)} onChange={event => {
               setScope(value => event.target.checked ? [...value, workspace.path] : value.filter(path => path !== workspace.path)); setPreview(null);
-            }}/><span>{workspace.label || workspace.path} <small>({workspace.count} sessions)</small></span>
+            }}/>
+            <span>{workspace.label || workspace.path}</span>
+            <small>{workspace.count} {workspace.count === 1 ? 'session' : 'sessions'}</small>
           </label>)}
-          {!settings.workspaces?.length && <p className="terminal-settings-hint">No imported workspaces yet. Refresh histories before selecting uploads.</p>}
-        </div>
+        </div> : <p className="terminal-settings-hint">No imported workspaces yet. Refresh histories before selecting uploads.</p>}
       </fieldset>
       <button type="button" className="btn" disabled={!!busy} onClick={previewScope}>Preview selected histories</button>
       {previewValid && <p className="terminal-settings-hint" role="status">{preview.sessions} sessions · {preview.entries} entries · approximately {Math.ceil(preview.estimatedBytes / 1024).toLocaleString()} KiB before encryption. Tool payloads, images, and private reasoning are omitted. Redaction is best-effort; conversation text may still contain private code or secrets.</p>}

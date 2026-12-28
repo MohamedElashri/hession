@@ -168,6 +168,27 @@ test('developer search preserves annotation actions and prevents mismatched lega
   const filtered = screen.getByRole('menuitemradio', { name: 'Filtered view (Legacy search only)' }); expect(filtered.disabled).toBe(true);
 }, 10000);
 
+test('switching back from HTML restores the previously selected export scope', async () => {
+  const user = userEvent.setup();
+  render(boot.tree);
+  await screen.findByRole('heading', { name: 'Initial history' });
+  await user.click(screen.getByRole('button', { name: 'Export sessions' }));
+  const scope = screen.getByRole('button', { name: 'Export scope' });
+  const format = screen.getByRole('button', { name: 'Format' });
+
+  await user.click(scope);
+  await user.click(screen.getByRole('menuitemradio', { name: 'Whole library' }));
+  await user.click(format);
+  await user.click(screen.getByRole('menuitemradio', { name: 'Offline HTML (.html)' }));
+  expect(scope.disabled).toBe(true);
+  expect(scope.textContent).toBe('Selected session');
+
+  await user.click(format);
+  await user.click(screen.getByRole('menuitemradio', { name: 'Markdown (.md)' }));
+  expect(scope.disabled).toBe(false);
+  expect(scope.textContent).toBe('Whole library');
+});
+
 test('opening the second message match preserves its selection, page, scroll and focus across Files and Git', async () => {
   const user = userEvent.setup();
   const handler = api.getMockImplementation();

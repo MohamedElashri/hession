@@ -1,4 +1,5 @@
 import { Download, LoaderCircle, X } from 'lucide-react';
+import { useLayoutEffect, useRef } from 'react';
 import { transcriptFormats } from '../export.js';
 import ExportSelect from './ExportSelect.jsx';
 
@@ -9,6 +10,15 @@ export default function TranscriptExportDialog({
   const html = format === 'html';
   const filteredUnavailable = developerSearch && scope === 'filtered';
   const sessionUnavailable = scope === 'session' && !session;
+  const stopButton = useRef(null);
+  const saveButton = useRef(null);
+  const wasBusy = useRef(false);
+  useLayoutEffect(() => {
+    if (busy) stopButton.current?.focus();
+    else if (wasBusy.current) saveButton.current?.focus();
+    wasBusy.current = busy;
+  }, [busy]);
+
   const trapFocus = event => {
     if (event.key === 'Escape' && !busy) onClose();
     if (event.key !== 'Tab') return;
@@ -55,8 +65,8 @@ export default function TranscriptExportDialog({
       {busy && <div className="export-progress-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={16}/><span>{stopping ? 'Stopping export…' : progress.phase}{!stopping && progress.total > 0 ? ` · ${progress.done} / ${progress.total}` : ''}</span></div>}
       {busy && progress.total > 0 && <progress className="export-progress-bar" value={progress.done} max={progress.total} aria-label="Export progress"/>}
       <div className="export-actions">
-        {busy && <button type="button" className="btn" disabled={stopping} onClick={onStop}><X size={14}/> {stopping ? 'Stopping…' : 'Stop export'}</button>}
-        <button type="button" className="btn primary" disabled={busy || filteredUnavailable || sessionUnavailable} onClick={onSave}>{busy ? <LoaderCircle className="spin" size={14}/> : <Download size={14}/>} {busy ? 'Exporting…' : 'Save export'}</button>
+        {busy && <button ref={stopButton} type="button" className="btn" aria-disabled={stopping} onClick={stopping ? undefined : onStop}><X size={14}/> {stopping ? 'Stopping…' : 'Stop export'}</button>}
+        <button ref={saveButton} type="button" className="btn primary" disabled={busy || filteredUnavailable || sessionUnavailable} onClick={onSave}>{busy ? <LoaderCircle className="spin" size={14}/> : <Download size={14}/>} {busy ? 'Exporting…' : 'Save export'}</button>
       </div>
     </div>
   </div>;

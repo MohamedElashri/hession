@@ -116,6 +116,10 @@ export default function AnalyticsView({
     }
   }, [dateFilter, customSince, agentFilter, workspaceFilter, modelFilter, navigationState.timezone]);
 
+  // A refresh or pricing action may finish after the user changes report filters.
+  const fetchCurrentAnalytics = useRef(fetchAnalytics);
+  useEffect(() => { fetchCurrentAnalytics.current = fetchAnalytics; }, [fetchAnalytics]);
+
   // Every tab uses the same report; switching sections does not need another IPC call.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- data fetching shows a loading state
@@ -133,7 +137,7 @@ export default function AnalyticsView({
     setRefreshing(true);
     try {
       await api('refresh_analytics');
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
     } catch (e) {
       setError(reportError(e));
       setRefreshing(false);
@@ -172,7 +176,7 @@ export default function AnalyticsView({
       if (Array.isArray(json.overrides)) setOverrides(json.overrides);
       else await fetchOverrides();
       await fetchPricingStatus();
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
       return true;
     } catch (e) {
       setError(reportError(e));
@@ -193,7 +197,7 @@ export default function AnalyticsView({
       if (Array.isArray(json.overrides)) setOverrides(json.overrides);
       else await fetchOverrides();
       await fetchPricingStatus();
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
       return true;
     } catch (e) {
       setError(reportError(e));
@@ -211,7 +215,7 @@ export default function AnalyticsView({
       const json = await api('sync_pricing');
       if (json.pricing) setPricingStatus(json.pricing);
       else await fetchPricingStatus();
-      await fetchAnalytics(true);
+      await fetchCurrentAnalytics.current(true);
     } catch (e) {
       setError(reportError(e));
     } finally {
@@ -1389,12 +1393,12 @@ function PriceOverridesSection({
     setEditingKey(null); setFormError('');
   };
 
-  const fillForm = (o) => {
+  const fillForm = (o, editing = true) => {
     setProvider(o.provider || ''); setModelId(o.modelId || '');
     setDisplayName(o.displayName && o.displayName !== o.modelId ? o.displayName : '');
     setInPrice(String(o.inPer1M ?? '')); setOutPrice(String(o.outPer1M ?? ''));
     setCachePrice(String(o.cachePer1M ?? ''));
-    setEditingKey(overrideKey(o)); setFormError('');
+    setEditingKey(editing ? overrideKey(o) : null); setFormError('');
   };
 
   // Prefill the form from a model seen in sessions (effective rate included).
@@ -1409,7 +1413,7 @@ function PriceOverridesSection({
       inPer1M: m.pricing?.inPer1M ?? '',
       outPer1M: m.pricing?.outPer1M ?? '',
       cachePer1M: m.pricing?.cachePer1M ?? '',
-    });
+    }, m.pricing?.source === 'custom');
   };
 
   const handleSubmit = async (e) => {
@@ -1419,8 +1423,8 @@ function PriceOverridesSection({
     const outp = Number(outPrice);
     const cachep = cachePrice === '' ? 0 : Number(cachePrice);
     if (!model) { setFormError('Model id is required.'); return; }
-    if (!Number.isFinite(inp) || inp < 0) { setFormError('Input price must be a number ≥ 0.'); return; }
-    if (!Number.isFinite(outp) || outp < 0) { setFormError('Output price must be a number ≥ 0.'); return; }
+    if (!inPrice.trim() || !Number.isFinite(inp) || inp < 0) { setFormError('Enter an input price of 0 or more.'); return; }
+    if (!outPrice.trim() || !Number.isFinite(outp) || outp < 0) { setFormError('Enter an output price of 0 or more.'); return; }
     if (!Number.isFinite(cachep) || cachep < 0) { setFormError('Cache price must be a number ≥ 0.'); return; }
     setFormError('');
     const ok = await onSave({
@@ -1469,7 +1473,7 @@ function PriceOverridesSection({
           <span className="badge-pill">{overrides.length} Custom</span>
         </div>
 
-        <form className="override-form-grid" onSubmit={handleSubmit}>
+        <form id="analytics-price-override" className="override-form-grid" onSubmit={handleSubmit}>
           <label className="override-field">
             <span>Provider <em>(optional)</em></span>
             <input
@@ -1477,6 +1481,7 @@ function PriceOverridesSection({
               onChange={(e) => setProvider(e.target.value)}
               placeholder="blank = all providers"
               aria-label="Override provider (optional)"
+              disabled={editingKey !== null}
             />
           </label>
           <label className="override-field">
@@ -1518,7 +1523,7 @@ function PriceOverridesSection({
           </div>
         )}
         <div className="override-form-actions">
-          <button className="analytics-refresh-btn" onClick={handleSubmit} disabled={overridesLoading}>
+          <button type="submit" form="analytics-price-override" className="analytics-refresh-btn" disabled={overridesLoading}>
             <Check size={13} />
             <span>{editingKey ? 'Save changes' : 'Add override'}</span>
           </button>
