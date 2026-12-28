@@ -302,7 +302,9 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   };
   const selectSession=useCallback(sessionId=>{
     const id=String(sessionId);
-    if(navigationRef.current.view==='sessions'&&String(navigationRef.current.selected)===id){
+    const current=navigationRef.current;
+    if(current.view==='sessions'&&String(current.selected)===id){
+      if(!current.selectionExplicit)navigate({selectionExplicit:true},{replace:true});
       if(detailCache.current?.id===id&&detailCache.current.token)rememberOpenedSession(id,detailCache.current.token);
       else pendingRecentSession.current=id;
       return;

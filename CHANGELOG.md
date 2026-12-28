@@ -8,6 +8,7 @@
 - Keep keyboard focus on the pagination controls while loading another page of conversation search results.
 - Let readers switch transcript views with the arrow, Home, and End keys.
 - Return keyboard focus to the opened session when browsing the unfiltered list from a narrow reader.
+- Keep an explicitly opened session visible while paging through the library, including the first session shown on startup.
 
 ## [0.5.10] - 2026-12-27
 
