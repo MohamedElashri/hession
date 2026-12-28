@@ -49,6 +49,22 @@ beforeEach(() => {
   });
 });
 
+test('choosing a primary view dismisses the narrow navigation drawer', async () => {
+  window.matchMedia = vi.fn(query => ({ matches: query === '(max-width: 1100px)', addEventListener() {}, removeEventListener() {} }));
+  const user = userEvent.setup();
+  const { container } = render(boot.tree);
+  const views = screen.getByRole('navigation', { name: 'Views' });
+  for (const [view, heading] of [['Live', 'Live local activity'], ['Analytics', 'Analytics'], [/^Sessions\b/, 'First session']]) {
+    const openNavigation = await screen.findByRole('button', { name: 'Open navigation' });
+    await user.click(openNavigation);
+    expect(container.querySelector('.sidebar-scrim')).toBeTruthy();
+    await user.click(within(views).getByRole('button', { name: view }));
+    await screen.findByRole('heading', { name: heading });
+    expect(container.querySelector('.sidebar-scrim')).toBeNull();
+    expect(container.querySelector('.sidebar-open')).toBeNull();
+  }
+});
+
 test('a 126-page transcript opens either end and jumps to a numbered page with one read', async () => {
   const user = userEvent.setup();
   const handler = api.getMockImplementation();

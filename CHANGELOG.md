@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Close the navigation drawer when switching to Sessions, Live, or Analytics.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
