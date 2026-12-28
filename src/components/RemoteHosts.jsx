@@ -16,25 +16,32 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
   const [saving, setSaving] = useState(false);
   const [changed, setChanged] = useState(false);
   const desktop = Boolean(window.__TAURI_INTERNALS__?.invoke);
+  const visibleError = desktop ? error : 'Remote hosts are available in the desktop app.';
 
-  const load = useCallback(async () => {
-    if (!desktop) { setError('Remote hosts are available in the desktop app.'); return; }
-    setError('');
-    try { setData(await invoke('get_remote_hosts')); }
-    catch (e) {
+  const load = useCallback(() => {
+    if (!desktop) return;
+    return invoke('get_remote_hosts').then(value => {
+      setData(value);
+      setError('');
+    }).catch(error => {
       setData(null);
-      setError(String(e?.message || e));
-    }
+      setError(String(error?.message || error));
+    });
   }, [desktop]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const save = async hosts => {
+  const save = async (hosts, removedName) => {
     setSaving(true); onBusyChange(true); setError('');
     try {
       await invoke('set_remote_hosts', { hosts: hosts.map(({ name, enabled }) => ({ name, enabled })) });
+      if (removedName) setTests(current => {
+        const next = { ...current };
+        delete next[removedName];
+        return next;
+      });
       setChanged(true);
       await load();
       await onChanged();
@@ -58,11 +65,13 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
     if (await add(custom)) setCustom(current => current === custom ? '' : current);
   };
   const toggle = name => save(hosts.map(h => h.name === name ? { ...h, enabled: !h.enabled } : h));
-  const remove = name => save(hosts.filter(h => h.name !== name));
+  const remove = name => save(hosts.filter(h => h.name !== name), name);
   const test = async name => {
-    setTests(t => ({ ...t, [name]: { busy: true } }));
-    try { const result = await invoke('test_remote_host', { name }); setTests(t => ({ ...t, [name]: result })); }
-    catch (e) { setTests(t => ({ ...t, [name]: { ok: false, error: String(e?.message || e) } })); }
+    const pending = { busy: true };
+    const finish = result => setTests(current => current[name] === pending ? { ...current, [name]: result } : current);
+    setTests(current => ({ ...current, [name]: pending }));
+    try { finish(await invoke('test_remote_host', { name })); }
+    catch (error) { finish({ ok: false, error: String(error?.message || error) }); }
   };
   const testLabel = name => {
     const t = tests[name];
@@ -79,7 +88,7 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
     {missingTools && <p className="data-warning">Install {[!data.tools.ssh && 'ssh', !data.tools.rsync && 'rsync'].filter(Boolean).join(' and ')} on this computer to sync remote hosts.</p>}
 
     <h3 className="remote-heading">Your hosts</h3>
-    {!data && !error && <div className="data-status"><LoaderCircle className="spin" size={14}/>Loading hosts…</div>}
+    {!data && !visibleError && <div className="data-status"><LoaderCircle className="spin" size={14}/>Loading hosts…</div>}
     {data && !hosts.length && <p className="remote-empty">No hosts yet. Add one from the suggestions below or type an SSH destination.</p>}
     <ul className="remote-list">
       {hosts.map(h => <li key={h.name}>
@@ -87,7 +96,7 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
         <span className="remote-meta">Last fetched {when(h.lastSync)}{h.agents.length ? ` · ${agentList(h.agents)}` : ''}</span>
         {testLabel(h.name)}
         <span className="remote-actions">
-          <button type="button" className="data-button" disabled={tests[h.name]?.busy} onClick={() => test(h.name)}><PlugZap size={13}/>Test</button>
+          <button type="button" className="data-button" disabled={saving || tests[h.name]?.busy} onClick={() => test(h.name)}><PlugZap size={13}/>Test</button>
           <button type="button" className="data-button data-danger" disabled={saving} onClick={() => remove(h.name)} aria-label={`Remove ${h.name}`}><Trash2 size={13}/></button>
         </span>
       </li>)}
@@ -107,9 +116,9 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
       </div>
     </>}
 
-    {error && <div className="data-error" role="alert">{error}</div>}
+    {visibleError && <div className="data-error" role="alert">{visibleError}</div>}
     {error && !data && desktop &&
-      <button type="button" className="data-button" onClick={load}>Retry loading hosts</button>}
+      <button type="button" className="data-button" onClick={() => { setError(''); load(); }}>Retry loading hosts</button>}
     {changed && <div className="data-actions remote-footer">
       <button type="button" className="data-button" disabled={syncRunning || saving} onClick={onSyncNow}>Refresh histories</button>
       {syncRunning && <span className="remote-meta">A sync is running; changes apply to the next one.</span>}

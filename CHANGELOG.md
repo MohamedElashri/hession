@@ -17,6 +17,7 @@
 - Keep Custom arguments selected when choosing a terminal launch convention.
 - Update private sync workspace choices after importing histories without discarding setup drafts.
 - Dismiss History refresh options when clicking elsewhere in the app.
+- Clear old connection test results when an SSH host is removed.
 
 ## [0.5.10] - 2026-12-27
 
