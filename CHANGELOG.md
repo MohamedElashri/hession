@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Prevent additions from overwriting configured SSH hosts when the host list has not loaded.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

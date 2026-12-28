@@ -201,3 +201,42 @@ test('opening bundled guides and following their links stays inside the offline 
   expect(api.mock.calls.every(([command]) => ['get_optional_features', 'get_device_sync_settings'].includes(command))).toBe(true);
   expect(window.location.hash).toBe('');
 });
+
+test('adding a host waits for a successful read of the complete list', async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+  const firstRead = Promise.withResolvers();
+  let reads = 0;
+  let hosts = [{ name: 'pre-existing', enabled: false, agents: [] }];
+  invoke.mockImplementation(async (command, args) => {
+    if (command === 'get_remote_hosts') {
+      if (++reads === 1) return firstRead.promise;
+      return { hosts, suggestions: [], tools: { ssh: true, rsync: true } };
+    }
+    if (command === 'set_remote_hosts') {
+      hosts = args.hosts.map(host => ({ ...host, agents: [] }));
+      return { ok: true };
+    }
+    throw new Error(`Unexpected IPC call: ${command}`);
+  });
+  mount('remotes');
+  const field = await screen.findByRole('textbox', { name: 'SSH host' });
+  const add = screen.getByRole('button', { name: 'Add' });
+  await user.type(field, 'new-host');
+  expect(add.disabled).toBe(true);
+  fireEvent.submit(field.closest('form'));
+  expect(invoke).not.toHaveBeenCalledWith('set_remote_hosts', expect.anything());
+
+  await act(async () => firstRead.reject(new Error('Could not read hosts')));
+  await screen.findByText('Could not read hosts');
+  expect(add.disabled).toBe(true);
+  expect(field.value).toBe('new-host');
+
+  await user.click(screen.getByRole('button', { name: 'Retry loading hosts' }));
+  await screen.findByRole('checkbox', { name: 'pre-existing' });
+  await user.click(add);
+  await screen.findByRole('checkbox', { name: 'new-host' });
+  expect(invoke).toHaveBeenCalledWith('set_remote_hosts', {
+    hosts: [{ name: 'pre-existing', enabled: false }, { name: 'new-host', enabled: true }],
+  });
+});
