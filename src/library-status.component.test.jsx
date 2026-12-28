@@ -127,3 +127,29 @@ test('a partial refresh failure stays actionable outside Sessions', async () => 
   await user.click(sidebar.getByRole('button', { name: /Sessions/ }));
   expect(await within(screen.getByRole('region', { name: 'Session list' })).findByRole('button', { name: /^Codex.*Saved session/ })).toBeTruthy();
 });
+
+test('refresh errors stay visible inside history refresh settings', async () => {
+  const user = userEvent.setup();
+  const standard = api.getMockImplementation();
+  let rejectRefresh = true;
+  api.mockImplementation(async (command, args) => {
+    if (command === 'start_sync') {
+      if (rejectRefresh) throw new Error('Refresh could not start');
+      return { ...complete, errors: ['host devbox: connection failed', 'fixture: read failed'] };
+    }
+    return standard(command, args);
+  });
+  render(boot.tree);
+  await user.click(screen.getByRole('button', { name: 'Settings' }));
+  await user.click(await screen.findByRole('tab', { name: 'History refresh' }));
+  const history = within(screen.getByRole('tabpanel', { name: 'History refresh' }));
+  await user.click(history.getByRole('button', { name: 'Refresh histories' }));
+  await history.findByText('Refresh could not start');
+
+  rejectRefresh = false;
+  await user.click(history.getByRole('button', { name: 'Refresh histories' }));
+  await history.findByText('One history source could not be read.');
+  await user.click(history.getByRole('button', { name: 'Manage remote hosts' }));
+  const remotes = within(screen.getByRole('tabpanel', { name: 'Remote hosts' }));
+  expect(remotes.getByText('Could not refresh SSH histories from devbox. Saved histories remain available.')).toBeTruthy();
+});

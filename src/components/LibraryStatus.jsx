@@ -19,15 +19,15 @@ export function HistoryRefreshFeedback({ statusUnavailable, onRetryStatus, error
     </div>}
     {fileErrors > 0 && <div>
       <p role="status">{fileErrors === 1 ? 'One history source could not be read.' : `${fileErrors} history sources could not be read.`}</p>
-      <button type="button" className="text-button" onClick={onReviewSources}>Review history sources</button>
+      {onReviewSources && <button type="button" className="text-button" onClick={onReviewSources}>Review history sources</button>}
     </div>}
     {!fileErrors && !!indexingErrors && <div>
       <p role="status">Automatic local indexing could not read some sources.</p>
-      <button type="button" className="text-button" onClick={onReviewSources}>Review history sources</button>
+      {onReviewSources && <button type="button" className="text-button" onClick={onReviewSources}>Review history sources</button>}
     </div>}
     {hosts.length > 0 && <div>
       <p role="status">Could not refresh SSH histories from {hosts.join(', ')}. Saved histories remain available.</p>
-      <button type="button" className="text-button" onClick={onManageHosts}>Manage remote hosts</button>
+      {onManageHosts && <button type="button" className="text-button" onClick={onManageHosts}>Manage remote hosts</button>}
     </div>}
     {cancelled && <p role="status">History refresh stopped. Completed imports are saved.</p>}
   </div>;
