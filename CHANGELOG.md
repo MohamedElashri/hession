@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Count folded tool results once in Full log filter badges.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

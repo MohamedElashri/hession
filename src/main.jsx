@@ -655,34 +655,35 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const groups=useMemo(()=>{
     const out=[];let key='';for(const s of sessions){const k=(parseDate(s.last_event_at||s.started_at)?.toDateString()||'Date unavailable');if(k!==key){key=k;out.push({label:relativeDate(s.last_event_at||s.started_at),items:[]});}out.at(-1).items.push(s);}return out;
   },[sessions]);
-  const entryCounts=useMemo(()=>{
-    const entries=detail?.entries||[];
-    let user=0,assistant=0,tool=0,event=0;
-    for(const e of entries){
-      if(hasToolActivity(e))tool++;
-      if(isTypedPrompt(e))user++;
-      else if(e.role==='assistant')assistant++;
-      if(isSessionEvent(e))event++;
-    }
-    return{all:entries.length,user,assistant,tool,event};
-  },[detail]);
-  const detailEntries=useMemo(()=>{
+  const fullLogEntries=useMemo(()=>{
     const entries=detail?.entries||[];
     // Tool results are already shown inside their call's card; hide the
     // standalone result entry when its call (with output) is on this page.
     const shownResults=new Set(entries.flatMap(e=>(e.tools||[]).filter(t=>t.call_id&&t.result_text).map(t=>t.call_id)));
     const resultId=p=>{try{const d=JSON.parse(p.data_json||'{}');return d.tool_use_id||d.call_id;}catch{return null;}};
     const duplicateResult=e=>e.parts?.length>0&&e.parts.every(p=>p.kind==='tool_result'&&shownResults.has(resultId(p)));
-    return entries.filter(e=>{
+    return entries.filter(e=>e.id===searchEntry||e.deferred||!duplicateResult(e));
+  },[detail,searchEntry]);
+  const entryCounts=useMemo(()=>{
+    let user=0,assistant=0,tool=0,event=0;
+    for(const e of fullLogEntries){
+      if(hasToolActivity(e))tool++;
+      if(isTypedPrompt(e))user++;
+      else if(e.role==='assistant')assistant++;
+      if(isSessionEvent(e))event++;
+    }
+    return{all:fullLogEntries.length,user,assistant,tool,event};
+  },[fullLogEntries]);
+  const detailEntries=useMemo(()=>{
+    return fullLogEntries.filter(e=>{
       if(e.id===searchEntry||e.deferred)return true;
-      if(duplicateResult(e))return false;
       if(entryFilter==='user')return isTypedPrompt(e);
       if(entryFilter==='assistant')return e.role==='assistant';
       if(entryFilter==='tool')return hasToolActivity(e);
       if(entryFilter==='event')return isSessionEvent(e);
       return true;
     });
-  },[detail,entryFilter,searchEntry]);
+  },[fullLogEntries,entryFilter,searchEntry]);
   useLayoutEffect(()=>{
     if(detailLoading||!searchTarget||scrolledTarget.current===searchTarget)return;
     if(!searchSnapshotMatches){
