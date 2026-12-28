@@ -64,6 +64,7 @@ export default function DataManagement({ onChanged, syncRunning, onBusyChange })
     setDeleteOpen(false); setConfirmation(''); setMessage('');
   };
   const changeTab = value => {
+    if (value === tab) return;
     requestId.current++; setPreview(null); setOptions({ agents: [], workspaces: [], tags: [] });
     setTab(value); setFilters(emptyFilters()); setDeleteOpen(false); setConfirmation(''); setResetDatabase(false); setMessage('');
   };
