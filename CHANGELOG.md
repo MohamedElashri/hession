@@ -5,6 +5,7 @@
 ### Fixed
 
 - Make keyboard shrinking start from the visible pane width when the window limits its size.
+- Keep keyboard focus on the pagination controls while loading another page of conversation search results.
 
 ## [0.5.10] - 2026-12-27
 
