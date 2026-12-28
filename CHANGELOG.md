@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Return keyboard focus to the edited bookmark when closing its editor.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
