@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Make keyboard shrinking start from the visible pane width when the window limits its size.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
