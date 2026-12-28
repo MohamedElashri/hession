@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Require a fresh deletion confirmation after refreshing the saved-data preview.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
