@@ -5,6 +5,7 @@
 ### Fixed
 
 - Keep the selected file history and filename filter when refreshing recorded workspace evidence.
+- Show the Files and Git navigation button only when the sidebar is collapsed into a drawer.
 
 ## [0.5.10] - 2026-12-27
 
