@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.11] - 2026-12-29
+
 ### Fixed
 
 - Require a fresh deletion confirmation after refreshing the saved-data preview.
@@ -39,6 +41,11 @@
 ### Improved
 
 - Organize private sync upload settings into a workspace checklist with session counts and separate download-only guidance.
+
+### Security
+
+- Update the bundled Rust JSON parser and Linux D-Bus library to patched versions.
+- Update the Linux windowing library to handle unavailable X11 displays safely.
 
 ## [0.5.10] - 2026-12-27
 
