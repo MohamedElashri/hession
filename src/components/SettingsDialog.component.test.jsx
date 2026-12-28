@@ -96,6 +96,9 @@ test('sync setup drafts survive section and guide navigation without enabling sy
   await screen.findByRole('combobox', { name: 'Terminal', exact: true });
   await user.click(screen.getByRole('tab', { name: 'Private sync' }));
   await user.click(screen.getByRole('button', { name: 'Setup and self-hosting guide' }));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Private device sync' }));
+  await user.click(screen.getByRole('link', { name: 'Self-hosting' }));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /Self-hosting Hession/ }));
   await user.click(screen.getByRole('button', { name: 'Back to settings' }));
   expect(screen.getByLabelText('Relay address').value).toBe('https://relay.example.test');
   expect(screen.getByLabelText('Relay setup token').value).toBe('synthetic-test-token');
