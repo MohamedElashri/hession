@@ -201,3 +201,20 @@ test('opening bundled guides and following their links stays inside the offline 
   expect(api.mock.calls.every(([command]) => ['get_optional_features', 'get_device_sync_settings'].includes(command))).toBe(true);
   expect(window.location.hash).toBe('');
 });
+
+test('selecting Custom arguments keeps the current template editable', async () => {
+  const user = userEvent.setup();
+  mount('terminal');
+  await user.selectOptions(await screen.findByRole('combobox', { name: 'Terminal', exact: true }), 'custom');
+  const convention = screen.getByRole('combobox', { name: 'Launch convention' });
+  const args = screen.getByRole('textbox', { name: /Launch arguments/ });
+  await user.selectOptions(convention, 'gnome');
+  const template = args.value;
+  await user.selectOptions(convention, 'custom');
+  expect(convention.value).toBe('custom');
+  expect(args.value).toBe(template);
+
+  await user.selectOptions(convention, 'wezterm');
+  expect(convention.value).toBe('wezterm');
+  expect(args.value).toContain('start');
+});

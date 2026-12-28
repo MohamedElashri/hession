@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep Custom arguments selected when choosing a terminal launch convention.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
