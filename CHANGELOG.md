@@ -15,6 +15,7 @@
 - Open Settings help pages at the top and focus the new guide heading.
 - Prevent additions from overwriting configured SSH hosts when the host list has not loaded.
 - Keep Custom arguments selected when choosing a terminal launch convention.
+- Update private sync workspace choices after importing histories without discarding setup drafts.
 
 ## [0.5.10] - 2026-12-27
 
