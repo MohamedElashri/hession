@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep keyboard focus on the pagination controls while loading another page of conversation search results.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
