@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Clear old connection test results when an SSH host is removed.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved

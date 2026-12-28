@@ -201,3 +201,43 @@ test('opening bundled guides and following their links stays inside the offline 
   expect(api.mock.calls.every(([command]) => ['get_optional_features', 'get_device_sync_settings'].includes(command))).toBe(true);
   expect(window.location.hash).toBe('');
 });
+
+test('removing an SSH host discards its probe and ignores any late result', async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+  const pendingProbe = Promise.withResolvers();
+  let probeCount = 0;
+  let hosts = [{ name: 'runner', enabled: true, agents: [] }];
+  invoke.mockImplementation(async (command, args) => {
+    if (command === 'get_remote_hosts') return { hosts, suggestions: [], tools: { ssh: true, rsync: true } };
+    if (command === 'set_remote_hosts') {
+      hosts = args.hosts.map(host => ({ ...host, agents: [] }));
+      return { ok: true };
+    }
+    if (command === 'test_remote_host') {
+      if (++probeCount === 1) return { ok: true, rsync: true, agents: ['codex'] };
+      return pendingProbe.promise;
+    }
+    throw new Error(`Unexpected IPC call: ${command}`);
+  });
+  mount('remotes');
+  const removeAndReadd = async () => {
+    await user.click(screen.getByRole('button', { name: 'Remove runner' }));
+    await screen.findByText(/No hosts yet/);
+    await user.type(screen.getByRole('textbox', { name: 'SSH host' }), 'runner');
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    await screen.findByRole('checkbox', { name: 'runner' });
+  };
+
+  await user.click(await screen.findByRole('button', { name: 'Test' }));
+  await screen.findByText('Connected · Codex');
+  await removeAndReadd();
+  expect(screen.queryByText('Connected · Codex')).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: 'Test' }));
+  await screen.findByText(/Connecting/);
+  await removeAndReadd();
+  await act(async () => pendingProbe.resolve({ ok: true, rsync: true, agents: ['codex'] }));
+  expect(screen.queryByText('Connected · Codex')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Test' }).disabled).toBe(false);
+});
