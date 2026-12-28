@@ -1023,7 +1023,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
       {settingsOpen&&<SettingsDialog initialTab={settingsTab} onClose={()=>setSettingsOpen(false)} onSectionChange={setSettingsTab}
         preferences={preferences} onAppearanceChange={updateAppearance} appearanceSaveError={appearanceSaveError}
         autoSync={autoSync} onAutoSyncChange={toggleAutoSync} onRefreshHistories={()=>startSync()} syncRunning={sync.running||syncStarting} indexing={indexing}
-        onFeaturesChanged={setOptionalFeatures} onLibraryChanged={refreshSyncedData} onManagedDataChanged={refreshManagedData}
+        onFeaturesChanged={setOptionalFeatures} onLibraryChanged={refreshSyncedData} onManagedDataChanged={refreshManagedData} libraryRevision={reportRevision}
         onRemotesChanged={()=>loadMeta({silent:true})}/>}
       {continuationOpen&&detail&&<ContinuationDialog sessionId={String(detail.session.id)} initialNote={continuationNote} onClose={()=>setContinuationOpen(false)}/>}
     </Suspense>

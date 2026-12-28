@@ -24,7 +24,7 @@ const sections = [
 ];
 
 export default function SettingsDialog({ initialTab = 'appearance', onClose, onSectionChange, onFeaturesChanged, onLibraryChanged,
-  onManagedDataChanged, onRemotesChanged, preferences, onAppearanceChange, appearanceSaveError, autoSync, onAutoSyncChange,
+  onManagedDataChanged, onRemotesChanged, preferences, onAppearanceChange, appearanceSaveError, autoSync, onAutoSyncChange, libraryRevision,
   onRefreshHistories, syncRunning, indexing }) {
   const dialog = useModalDialog();
   const initialSection = sections.some(section => section.id === initialTab) ? initialTab : 'appearance';
@@ -108,7 +108,7 @@ export default function SettingsDialog({ initialTab = 'appearance', onClose, onS
             <button type="button" className="btn" disabled={syncRunning} onClick={onRefreshHistories}><RefreshCw size={14}/>{syncRunning ? 'Refreshing histories…' : 'Refresh histories'}</button>
           </section>}
           {id === 'remotes' && <RemoteHosts onSyncNow={onRefreshHistories} syncRunning={syncRunning} onBusyChange={setBusy} onChanged={onRemotesChanged}/>}
-          {id === 'sync' && <DeviceSyncSettings onLibraryChanged={onLibraryChanged} onBusyChange={setBusy} onHelp={() => setHelp('sync')}/>}
+          {id === 'sync' && <DeviceSyncSettings visible={tab === 'sync'} libraryRevision={libraryRevision} onLibraryChanged={onLibraryChanged} onBusyChange={setBusy} onHelp={() => setHelp('sync')}/>}
           {id === 'data' && <DataManagement onChanged={onManagedDataChanged} syncRunning={syncRunning} onBusyChange={setBusy}/>}
           {id === 'about' && <AboutSettings syncRunning={syncRunning}/>}
           {id === 'continuation' && <section className="settings-section" aria-label="Cross-harness continuation">

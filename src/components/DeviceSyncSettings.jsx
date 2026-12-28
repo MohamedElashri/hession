@@ -3,7 +3,7 @@ import { Copy, LoaderCircle, RefreshCw, Square } from 'lucide-react';
 import { api } from '../api.js';
 import { canEnableDeviceSync, canDisconnectDeviceSync } from '../device-sync-settings.js';
 
-export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onHelp }) {
+export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onHelp, visible = true, libraryRevision = 0 }) {
   const [settings, setSettings] = useState(null);
   const [relayUrl, setRelayUrl] = useState('');
   const [deviceName, setDeviceName] = useState('');
@@ -22,16 +22,28 @@ export default function DeviceSyncSettings({ onLibraryChanged, onBusyChange, onH
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const operation = useRef(false);
+  const loadedRevision = useRef(null);
   const applySettings = useCallback(value => {
     setSettings(value); setRelayUrl(value.relayUrl || '');
     setDeviceName(value.deviceName || ''); setScope(value.scope || []);
   }, []);
   useEffect(() => {
+    if (!visible || loadedRevision.current === libraryRevision) return;
     let active = true;
-    api('get_device_sync_settings').then(value => { if (active) applySettings(value); })
-      .catch(e => { if (active) setError(e.message); });
+    api('get_device_sync_settings').then(value => {
+      if (!active) return;
+      if (loadedRevision.current === null) {
+        applySettings(value);
+        setError('');
+      } else {
+        setSettings(current => ({ ...current, workspaces: value.workspaces }));
+      }
+      loadedRevision.current = libraryRevision;
+    }).catch(error => {
+      if (active && loadedRevision.current === null) setError(error.message);
+    });
     return () => { active = false; };
-  }, [applySettings]);
+  }, [applySettings, libraryRevision, visible]);
   useEffect(() => {
     onBusyChange(!!busy);
     return () => onBusyChange(false);

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Update private sync workspace choices after importing histories without discarding setup drafts.
+
 ## [0.5.10] - 2026-12-27
 
 ### Improved
