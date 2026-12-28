@@ -34,11 +34,23 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
       setChanged(true);
       await load();
       await onChanged();
-    } catch (e) { setError(String(e?.message || e)); }
+      return true;
+    } catch (e) {
+      setError(String(e?.message || e));
+      return false;
+    }
     finally { setSaving(false); onBusyChange(false); }
   };
   const hosts = data?.hosts || [];
-  const add = name => { const n = name.trim(); if (n && !hosts.some(h => h.name === n)) save([...hosts, { name: n, enabled: true }]); };
+  const add = name => {
+    const trimmed = name.trim();
+    if (!trimmed || hosts.some(host => host.name === trimmed)) return false;
+    return save([...hosts, { name: trimmed, enabled: true }]);
+  };
+  const submitCustom = async event => {
+    event.preventDefault();
+    if (await add(custom)) setCustom(current => current === custom ? '' : current);
+  };
   const toggle = name => save(hosts.map(h => h.name === name ? { ...h, enabled: !h.enabled } : h));
   const remove = name => save(hosts.filter(h => h.name !== name));
   const test = async name => {
@@ -75,7 +87,7 @@ export default function RemoteHosts({ onSyncNow, syncRunning, onBusyChange, onCh
       </li>)}
     </ul>
 
-    <form className="remote-add" onSubmit={event => { event.preventDefault(); add(custom); setCustom(''); }}>
+    <form className="remote-add" onSubmit={submitCustom}>
       <input value={custom} onChange={event => setCustom(event.target.value)} placeholder="SSH alias or user@host" aria-label="SSH host" spellCheck={false} autoComplete="off"/>
       <button type="submit" className="data-button" disabled={!custom.trim() || saving}><Plus size={14}/>Add</button>
     </form>
