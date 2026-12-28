@@ -162,7 +162,7 @@ function ProjectDetails({ workspaceId, catalogProject, refreshKey, onSelectSessi
       <Pages label="file pages" offset={offset} hasMore={files.data?.has_more} nextOffset={files.data?.next_offset} onChange={setOffset} busy={files.loading}/>
     </section>
     {selectedPath != null && <div className="project-selected"><code>{selectedPath}</code><button type="button" onClick={() => setSelectedPath(null)}><ArrowLeft size={14}/>All activity</button></div>}
-    <Activity key={selectedPath ?? 'all'} workspaceId={project.workspace_id} reportedPath={selectedPath} refreshKey={refreshKey} onSelectSession={onSelectSession}/>
+    <Activity key={selectedPath == null ? 'workspace' : `file:${selectedPath}`} workspaceId={project.workspace_id} reportedPath={selectedPath} refreshKey={refreshKey} onSelectSession={onSelectSession}/>
     <GitContext project={project} refreshKey={refreshKey} onSelectSession={onSelectSession}/>
   </div>;
 }

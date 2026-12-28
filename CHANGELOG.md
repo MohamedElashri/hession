@@ -8,6 +8,7 @@
 - Show the Files and Git navigation button only when the sidebar is collapsed into a drawer.
 - Close the navigation drawer when switching to Sessions, Live, or Analytics.
 - Require explicit input and output prices when saving an Analytics price override.
+- Start file history on its first page when opening a file named `all`.
 
 ## [0.5.10] - 2026-12-27
 

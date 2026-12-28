@@ -44,6 +44,25 @@ test('literal filename filters, file history and paging use the selected workspa
   await user.click(screen.getByRole('button', { name: 'Next file pages' }));
   await waitFor(() => expect(api).toHaveBeenCalledWith('project_files', { workspaceId: 1, page: { limit: 20, offset: 20 }, filenameFilter: 'a%_".rs' }));
 });
+test('opening a file named all starts its history on the first page', async () => {
+  const user = userEvent.setup();
+  api.mockImplementation(async (command, args) => {
+    if (command === 'project_files') return { files: [{ ...file, reported_path: 'all' }] };
+    if (command === 'project_activity') return { evidence: [], has_more: !args.page.offset, next_offset: args.page.offset ? null : 20 };
+    return handler(command, args);
+  });
+  render(<ProjectsView onSelectSession={vi.fn()}/>);
+  await screen.findByRole('button', { name: 'all' });
+  await user.click(screen.getByRole('button', { name: 'Next activity pages' }));
+  const pages = screen.getByRole('navigation', { name: 'activity pages' });
+  expect(within(pages).getByText('Page 2')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'all' }));
+  await waitFor(() => expect(api).toHaveBeenCalledWith('file_history', {
+    workspaceId: 1, reportedPath: 'all', page: { limit: 20, offset: 0 },
+  }));
+  expect(within(screen.getByRole('navigation', { name: 'activity pages' })).getByText('Page 1')).toBeTruthy();
+});
+
 test('explicit Git inspection keeps recorded/current metadata distinct and shows bounds', async () => {
   const user = userEvent.setup(); render(<ProjectsView onSelectSession={vi.fn()}/>);
   await screen.findByText('recorded-branch');
