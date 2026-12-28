@@ -230,7 +230,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
   const {preferences,update:updateAppearance,saveError:appearanceSaveError}=useAppearance();
   const [currentTime,setCurrentTime]=useState(()=>Date.now());
   const [reportRevision,setReportRevision]=useState(0);
-  const sessionRequest=useRef(0),detailRequest=useRef(0),sortAnchorRef=useRef(null);
+  const sessionRequest=useRef(0),detailRequest=useRef(0),sortAnchorRef=useRef(null),syncActionRef=useRef(null);
   const detailCache=useRef(null),pendingRecentSession=useRef(null);
   // Mirrors whether a sync is in flight. Background refreshes read it so
   // lock-contention failures during sync stay silent instead of wiping UI.
@@ -518,7 +518,15 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
     },500);
     return()=>{active=false;clearInterval(timer);};
   },[sync.running,finishHistoryRefresh]);
-  useEffect(()=>{if(!sortOpen)return;const h=e=>{if(sortAnchorRef.current&&!sortAnchorRef.current.contains(e.target))setSortOpen(false);};document.addEventListener('pointerdown',h);return()=>document.removeEventListener('pointerdown',h);},[sortOpen]);
+  useEffect(()=>{
+    if(!sortOpen&&!syncMenuOpen)return;
+    const dismiss=event=>{
+      if(sortOpen&&sortAnchorRef.current&&!sortAnchorRef.current.contains(event.target))setSortOpen(false);
+      if(syncMenuOpen&&syncActionRef.current&&!syncActionRef.current.contains(event.target))setSyncMenuOpen(false);
+    };
+    document.addEventListener('pointerdown',dismiss);
+    return()=>document.removeEventListener('pointerdown',dismiss);
+  },[sortOpen,syncMenuOpen]);
 
   const refreshManagedData=async()=>{
     sessionRequest.current++;detailRequest.current++;
@@ -1063,7 +1071,7 @@ function App({indexingObserver=null,onOpenFiles=null}={}){
         <div className="sync-card">
           <IndexingControl observer={indexing}/>
           <div className="sync-card-text"><span className={`sync-dot ${sync.running?'running':''}`}/><span>{sync.running?(sync.phase==='mirroring'?'Refreshing SSH histories…':sync.filesTotal?`Refreshing ${sync.filesDone||0} of ${sync.filesTotal}`:'Checking sources…'):`Refreshed ${lastSyncText}`}</span></div>
-          <div className="sync-action">
+          <div className="sync-action" ref={syncActionRef}>
             <button type="button" className={`sync-button ${sync.running?'sync-stop':''}`} onClick={sync.running?stopSync:()=>startSync()} disabled={syncStarting||syncStopping||(sync.running&&sync.phase==='stopping')} title={sync.running?'Stop history refresh':'Refresh histories from local files and SSH hosts'} aria-label={sync.running?'Stop history refresh':'Refresh histories'}>{sync.running?<Square size={13}/>:<RefreshCw size={14}/>}<span>{sync.running?'Stop refresh':syncLabel==='Sync'?'Refresh histories':syncLabel}</span></button>
             <button type="button" className="sync-options-button" onClick={()=>setSyncMenuOpen(!syncMenuOpen)} aria-label="History refresh options" title="History refresh options" aria-haspopup="dialog" aria-expanded={syncMenuOpen}><ChevronDown size={14}/></button>
             {syncMenuOpen&&<SyncMenu

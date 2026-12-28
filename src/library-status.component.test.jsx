@@ -153,3 +153,19 @@ test('refresh errors stay visible inside history refresh settings', async () => 
   const remotes = within(screen.getByRole('tabpanel', { name: 'Remote hosts' }));
   expect(remotes.getByText('Could not refresh SSH histories from devbox. Saved histories remain available.')).toBeTruthy();
 });
+
+test('clicking outside history refresh options dismisses them without stealing focus', async () => {
+  const user = userEvent.setup();
+  render(boot.tree);
+  const options = screen.getByRole('button', { name: 'History refresh options' });
+  await user.click(options);
+  const menu = screen.getByRole('dialog', { name: 'History refresh options' });
+  await user.click(within(menu).getByRole('tab', { name: 'Full rescan' }));
+  expect(options.getAttribute('aria-expanded')).toBe('true');
+
+  const search = screen.getByRole('textbox', { name: 'Search sessions' });
+  await user.click(search);
+  expect(options.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('dialog', { name: 'History refresh options' })).toBeNull();
+  expect(document.activeElement).toBe(search);
+});
